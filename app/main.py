@@ -1,0 +1,145 @@
+"""API HTTP: POST /ask (resposta com citações), POST /search (só a busca) e GET /health."""
+
+import logging
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import date
+from typing import Annotated
+
+import truststore
+from fastapi import FastAPI, HTTPException, Request
+from langchain_core.documents import Document
+from langgraph.graph.state import CompiledStateGraph
+from pydantic import BaseModel, StringConstraints
+
+from app.config import Settings
+from app.db import create_pool
+from app.rag.citations import format_timestamp, youtube_url
+from app.rag.embed import build_embeddings
+from app.rag.generate import GenerationUnavailable, build_claude_generator
+from app.rag.graph import AskResponse, Retriever, ask, build_graph
+from app.rag.retrieve import PgVectorRetriever
+
+log = logging.getLogger(__name__)
+
+# Os espaços das pontas são removidos antes de validar: "   " vira "" e é recusado (422).
+Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+class QuestionRequest(BaseModel):
+    question: Question
+
+
+class SearchHit(BaseModel):
+    video_id: str
+    title: str
+    published_at: date
+    start_s: float
+    end_s: float
+    timestamp: str
+    url: str
+    score: float
+    text: str
+
+
+class SearchResponse(BaseModel):
+    results: list[SearchHit]
+
+
+@dataclass
+class AppDeps:
+    retriever: Retriever
+    ask_graph: CompiledStateGraph | None  # None quando não há ANTHROPIC_API_KEY
+    check_db: Callable[[], bool]
+
+
+def build_deps(settings: Settings) -> tuple[AppDeps, Callable[[], None]]:
+    """Monta as dependências reais e devolve também a função que libera os recursos."""
+    truststore.inject_into_ssl()  # rede com inspeção de TLS: usa os certificados do sistema
+    pool = create_pool(settings.database_url)
+    embeddings = build_embeddings(settings.embedding_model, settings.embedding_batch_size)
+    retriever = PgVectorRetriever(pool=pool, embeddings=embeddings, k=settings.top_k)
+    graph = None
+    if settings.anthropic_api_key is None:
+        log.warning("ANTHROPIC_API_KEY ausente: /ask vai responder 503; /search funciona.")
+    else:
+        generator = build_claude_generator(
+            api_key=settings.anthropic_api_key.get_secret_value(),
+            model=settings.anthropic_model,
+            effort=settings.anthropic_effort,
+        )
+        graph = build_graph(retriever, generator)
+
+    def check_db() -> bool:
+        try:
+            with pool.connection() as conn:
+                conn.execute("SELECT 1")
+            return True
+        except Exception:  # qualquer falha de conexão conta como indisponível
+            return False
+
+    return AppDeps(retriever=retriever, ask_graph=graph, check_db=check_db), pool.close
+
+
+def _to_hit(document: Document) -> SearchHit:
+    meta = document.metadata
+    return SearchHit(
+        video_id=meta["video_id"],
+        title=meta["title"],
+        published_at=meta["published_at"].date(),
+        start_s=meta["start_s"],
+        end_s=meta["end_s"],
+        timestamp=format_timestamp(meta["start_s"]),
+        url=youtube_url(meta["video_id"], meta["start_s"]),
+        score=meta["score"],
+        text=document.page_content,
+    )
+
+
+def create_app(deps: AppDeps | None = None) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if deps is not None:  # os testes injetam dependências falsas
+            app.state.deps = deps
+            yield
+            return
+        app.state.deps, close = build_deps(Settings())
+        try:
+            yield
+        finally:
+            close()
+
+    app = FastAPI(title="Pergunte ao Canal", lifespan=lifespan)
+
+    @app.post("/ask", response_model=AskResponse)
+    def ask_endpoint(body: QuestionRequest, request: Request) -> AskResponse:
+        current: AppDeps = request.app.state.deps
+        if current.ask_graph is None:
+            raise HTTPException(
+                status_code=503,
+                detail="A geração de respostas não está configurada (falta ANTHROPIC_API_KEY).",
+            )
+        try:
+            return ask(current.ask_graph, body.question)
+        except GenerationUnavailable as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Não foi possível gerar a resposta agora. Tente de novo em instantes.",
+            ) from exc
+
+    @app.post("/search", response_model=SearchResponse)
+    def search_endpoint(body: QuestionRequest, request: Request) -> SearchResponse:
+        current: AppDeps = request.app.state.deps
+        return SearchResponse(results=[_to_hit(d) for d in current.retriever.invoke(body.question)])
+
+    @app.get("/health")
+    def health(request: Request) -> dict[str, str]:
+        if not request.app.state.deps.check_db():
+            raise HTTPException(status_code=503, detail="Banco de dados indisponível.")
+        return {"status": "ok"}
+
+    return app
+
+
+app = create_app()
