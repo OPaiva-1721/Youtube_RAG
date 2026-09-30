@@ -9,6 +9,11 @@ Resultados das validações da seção 10 da [spec](specs/2026-09-30-fase-1-desi
 | V3 | Quais legendas os vídeos do canal têm? | Feita em 30/09/2026 | Os mesmos 3 vídeos só têm legenda automática em `pt` (nenhum manual, nenhum `pt-BR`). `PORTUGUESE = ("pt-BR", "pt")` já cobre `pt`; nenhum ajuste necessário no `YouTubeCaptionsProvider`. |
 | V4 | O download do bge-m3 passa pela rede corporativa? | Feita em 30/09/2026 | Download direto pela rede corporativa funcionou de primeira, sem `HF_HUB_DISABLE_XET=1` nem o plano B (pasta local): `uv run pytest -m slow -v` baixou o modelo e rodou os 2 testes em 2m48s, `2 passed`. Único efeito colateral: aviso de que o cache do Hugging Face não usa symlinks no Windows sem o Modo de Desenvolvedor (cosmético; só ocupa mais disco, sem afetar o funcionamento). |
 
+## Bateria completa (tarefa 15)
+
+Feita em 30/09/2026: `ruff format --check .` e `ruff check .` limpos; `uv run pytest -v` → `96 passed, 23 deselected`; `uv run pytest -m db -v` → `21 passed, 98 deselected`; `uv run pytest -m slow -v` → `2 passed, 117 deselected`. 0 falhas em qualquer suíte.
+
 ## Verificações com dados reais
 
-- **Ingestão real (tarefa 9): pendente.** `YOUTUBE_API_KEY` ainda não está no `.env`. Assim que a chave existir, rodar `docker compose up -d --wait` e `uv run python -m scripts.ingest --max-videos 10` duas vezes (a segunda deve dar "0 concluídos ... já processados") e registrar aqui a data, os status finais e o total de chunks. Retomada na tarefa 15.
+- **Ingestão real (tarefa 9 e 15): pendente.** `YOUTUBE_API_KEY` ainda não está no `.env`. Assim que a chave existir, rodar `docker compose up -d --wait` e `uv run python -m scripts.ingest --max-videos 10` duas vezes (a segunda deve dar "0 concluídos ... já processados"), depois `--max-videos 20`, e registrar aqui a data, os status finais e o total de chunks.
+- **As 5 perguntas via `/ask` (tarefa 15): pendentes.** `ANTHROPIC_API_KEY` ainda não está no `.env`. Assim que a chave existir (e a ingestão acima já tiver rodado), subir a API e fazer as 5 perguntas do roteiro do README (renda fixa, ações/dividendos, fundos imobiliários, uma fora do tema, uma com ticker), conferindo os links abertos e registrando aqui `covered`, o número de fontes e a observação sobre o ticker. Isso também fecha a parte ao vivo da V1.

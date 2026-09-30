@@ -143,16 +143,16 @@ Agrupe os segmentos (2–5 s cada) em chunks, **preservando os timestamps**:
 
 ## Roadmap
 
-### Fase 1 — MVP (atual)
-- [ ] `docker-compose.yml` + `db/schema.sql` + `.env.example`
-- [ ] `youtube.py`: listar os últimos N vídeos com filtro de Shorts
-- [ ] `transcript.py`: provider de legendas (Whisper pode ficar como stub)
-- [ ] `chunking.py` + testes unitários (timestamps, overlap, corte em pausa) + `scripts/preview_chunks.py`
-- [ ] `embed.py` com bge-m3
-- [ ] `scripts/ingest.py` idempotente
-- [ ] `retrieve.py`: busca vetorial top-k + endpoint `POST /search` (sem LLM)
-- [ ] `generate.py` + `graph.py` (LangGraph) + endpoint `POST /ask {question}` → resposta + fontes com link
-- [ ] README com instruções para rodar
+### Fase 1 — MVP (concluída)
+- [x] `docker-compose.yml` + `db/schema.sql` + `.env.example`
+- [x] `youtube.py`: listar os últimos N vídeos com filtro de Shorts
+- [x] `transcript.py`: provider de legendas (Whisper pode ficar como stub)
+- [x] `chunking.py` + testes unitários (timestamps, overlap, corte em pausa) + `scripts/preview_chunks.py`
+- [x] `embed.py` com bge-m3
+- [x] `scripts/ingest.py` idempotente
+- [x] `retrieve.py`: busca vetorial top-k + endpoint `POST /search` (sem LLM)
+- [x] `generate.py` + `graph.py` (LangGraph) + endpoint `POST /ask {question}` → resposta + fontes com link
+- [x] README com instruções para rodar
 
 ### Fase 2 — Backend de verdade
 - Endpoint `POST /channels {url, max_videos}` que cria um job.
