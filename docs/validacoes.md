@@ -1,0 +1,10 @@
+# Validações da Fase 1
+
+Resultados das validações da seção 10 da [spec](specs/2026-09-30-fase-1-design.md).
+
+| # | Pergunta | Status | Resultado e decisão |
+|---|---|---|---|
+| V1 | O `ChatAnthropic` segue as regras do Opus 5.5? | Pendente (tarefa 12) | |
+| V2 | Com que frequência o corte em pausa acontece na legenda automática? | Feita em 30/09/2026 | Vídeos `01glnuBawPk` (944 segmentos, 26 chunks), `1HNWCxq6z7c` (850 segmentos, 22 chunks), `4qjWkDOQ0G8` (732 segmentos, 17 chunks): 0 pausas ≥ 1,0 s nos três; cortes: 0 por pausa, 62 no máximo, 3 no fim. Decisão: confirma a previsão da spec — a legenda automática deste canal não tem gaps reais entre segmentos (as linhas se sobrepõem em rolagem contínua), então o corte cai sempre no máximo de 90 s. Nada muda na Fase 1; um sinal alternativo de pausa (ex.: análise prosódica ou pontuação) fica como experimento da Fase 3, medido pela avaliação. |
+| V3 | Quais legendas os vídeos do canal têm? | Feita em 30/09/2026 | Os mesmos 3 vídeos só têm legenda automática em `pt` (nenhum manual, nenhum `pt-BR`). `PORTUGUESE = ("pt-BR", "pt")` já cobre `pt`; nenhum ajuste necessário no `YouTubeCaptionsProvider`. |
+| V4 | O download do bge-m3 passa pela rede corporativa? | Pendente (tarefa 7) | |
