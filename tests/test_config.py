@@ -48,3 +48,11 @@ def test_api_key_does_not_leak_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "sk-segredo" not in repr(settings)
     assert settings.anthropic_api_key is not None
     assert settings.anthropic_api_key.get_secret_value() == "sk-segredo"
+
+
+def test_chunking_params_come_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.ingest.chunking import ChunkingParams
+
+    monkeypatch.setenv("CHUNK_OVERLAP_S", "30")
+    params = Settings(_env_file=None).chunking_params()
+    assert params == ChunkingParams(target_s=60.0, max_s=90.0, overlap_s=30.0, pause_s=1.0)

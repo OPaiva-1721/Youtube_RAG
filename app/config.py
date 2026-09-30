@@ -5,6 +5,8 @@ from typing import Literal
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.ingest.chunking import ChunkingParams
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
@@ -38,3 +40,11 @@ class Settings(BaseSettings):
     def _empty_key_is_missing(cls, value: object) -> object:
         # `ANTHROPIC_API_KEY=` vazio no .env conta como chave ausente.
         return value or None
+
+    def chunking_params(self) -> ChunkingParams:
+        return ChunkingParams(
+            target_s=self.chunk_target_s,
+            max_s=self.chunk_max_s,
+            overlap_s=self.chunk_overlap_s,
+            pause_s=self.chunk_pause_s,
+        )
