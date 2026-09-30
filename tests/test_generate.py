@@ -1,0 +1,127 @@
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import Mock
+
+import anthropic
+import pytest
+from langchain_core.documents import Document
+from langchain_core.messages import AIMessage
+
+from app.rag.generate import (
+    FALLBACK_BETA,
+    SYSTEM_PROMPT,
+    ClaudeGenerator,
+    GenerationResult,
+    GenerationUnavailable,
+    build_claude_generator,
+    build_messages,
+    format_sources,
+)
+
+DOC = Document(
+    page_content="O CDB é um título de renda fixa.",
+    metadata={
+        "video_id": "a",
+        "title": "Vídeo A",
+        "published_at": datetime(2024, 3, 12, 15, 0, tzinfo=UTC),
+        "start_s": 754.9,
+        "end_s": 820.0,
+    },
+)
+
+
+def test_sources_are_numbered_with_title_date_and_span() -> None:
+    assert format_sources([DOC]) == (
+        '[1] "Vídeo A" (publicado em 12/03/2024), trecho 12:34–13:40\n'
+        "O CDB é um título de renda fixa."
+    )
+
+
+def test_messages_carry_the_rules_the_question_and_the_sources() -> None:
+    system, human = build_messages("O que é CDB?", [DOC])
+    assert system.content == SYSTEM_PROMPT
+    assert human.content.startswith("Pergunta: O que é CDB?\n\nTrechos:\n\n[1] ")
+
+
+class FakeStructuredLLM:
+    """Imita `with_structured_output(..., include_raw=True)`:
+    devolve {raw, parsed, parsing_error}."""
+
+    def __init__(
+        self, output: dict[str, Any] | None = None, error: Exception | None = None
+    ) -> None:
+        self.output = output
+        self.error = error
+
+    def invoke(self, messages: object) -> dict[str, Any]:
+        if self.error is not None:
+            raise self.error
+        assert self.output is not None
+        return self.output
+
+
+def raw_message(stop_reason: str = "end_turn") -> AIMessage:
+    return AIMessage(content="", response_metadata={"stop_reason": stop_reason})
+
+
+def test_parsed_result_is_returned() -> None:
+    expected = GenerationResult(covered=True, answer="É renda fixa [1].")
+    llm = FakeStructuredLLM({"raw": raw_message(), "parsed": expected, "parsing_error": None})
+    assert ClaudeGenerator(llm)("O que é CDB?", [DOC]) == expected
+
+
+def test_refusal_becomes_not_covered() -> None:
+    output = {"raw": raw_message("refusal"), "parsed": None, "parsing_error": None}
+    result = ClaudeGenerator(FakeStructuredLLM(output))("pergunta", [DOC])
+    assert result == GenerationResult(covered=False, answer="")
+
+
+def test_unparseable_output_raises_unavailable() -> None:
+    output = {"raw": raw_message(), "parsed": None, "parsing_error": ValueError("json")}
+    with pytest.raises(GenerationUnavailable):
+        ClaudeGenerator(FakeStructuredLLM(output))("pergunta", [DOC])
+
+
+def test_connection_error_raises_unavailable() -> None:
+    llm = FakeStructuredLLM(error=anthropic.APIConnectionError(request=Mock()))
+    with pytest.raises(GenerationUnavailable):
+        ClaudeGenerator(llm)("pergunta", [DOC])
+
+
+def test_invalid_key_raises_unavailable() -> None:
+    response = Mock(status_code=401, headers={})
+    error = anthropic.AuthenticationError("invalid x-api-key", response=response, body=None)
+    with pytest.raises(GenerationUnavailable, match="chave"):
+        ClaudeGenerator(FakeStructuredLLM(error=error))("pergunta", [DOC])
+
+
+class _StopBeforeNetwork(Exception):
+    pass
+
+
+def test_request_follows_the_opus_5_5_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+    """V1, parte offline (plano B): confere os argumentos enviados ao SDK oficial."""
+    captured: dict[str, Any] = {}
+
+    class FakeClient:
+        def __init__(self, **kwargs: Any) -> None:
+            self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
+
+        def _create(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+            raise _StopBeforeNetwork
+
+    monkeypatch.setattr(anthropic, "Anthropic", FakeClient)
+    generator = build_claude_generator(api_key="sk-test", model="claude-opus-5-5", effort="medium")
+    with pytest.raises(_StopBeforeNetwork):
+        generator("O que é CDB?", [DOC])
+
+    assert captured["model"] == "claude-opus-5-5"
+    assert captured["max_tokens"] == 16_000
+    assert captured["output_config"]["effort"] == "medium"
+    assert captured["output_config"]["format"]["type"] == "json_schema"
+    assert FALLBACK_BETA in captured["betas"]
+    assert captured["extra_body"] == {"fallbacks": "default"}
+    for forbidden in ("temperature", "top_p", "top_k", "tool_choice", "tools", "thinking"):
+        assert forbidden not in captured, forbidden
