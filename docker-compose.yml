@@ -1,0 +1,24 @@
+# Fase 1: só o Postgres. A aplicação roda local pelo uv.
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      # Credenciais só de desenvolvimento local.
+      POSTGRES_USER: rag
+      POSTGRES_PASSWORD: rag
+      POSTGRES_DB: rag
+    ports:
+      - "5433:5432" # a 5432 do host já é usada por outro projeto
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Rodam só na primeira subida (volume vazio). Para reaplicar: docker compose down -v
+      - ./db/schema.sql:/docker-entrypoint-initdb.d/10-schema.sql:ro
+      - ./db/create_test_db.sql:/docker-entrypoint-initdb.d/20-create-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rag -d rag"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  pgdata:
