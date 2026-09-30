@@ -9,6 +9,7 @@ dependencies = [
     "psycopg[binary,pool]>=3.3.6",
     "pydantic-settings>=2.15.0",
     "truststore>=0.10.4",
+    "youtube-transcript-api>=1.2.4",
 ]
 
 [tool.uv]
