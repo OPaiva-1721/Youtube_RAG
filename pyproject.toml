@@ -1,0 +1,37 @@
+[project]
+name = "pergunte-ao-canal"
+version = "0.1.0"
+description = "RAG sobre os vídeos de um canal do YouTube que cita o vídeo e o timestamp exato."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pydantic-settings>=2.15.0",
+    "truststore>=0.10.4",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+# O ruff format também formata blocos de código Python dentro de Markdown; excluímos a
+# documentação para o lint não reescrever exemplos da spec, do plano e do README.
+extend-exclude = ["docs", "CLAUDE.md", "README.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+addopts = "-m 'not db and not slow'"
+markers = [
+    "db: integração com o Postgres (precisa de `docker compose up -d --wait`)",
+    "slow: baixa ou carrega o modelo de embeddings",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "ruff>=0.16.9",
+]

@@ -1,0 +1,50 @@
+import pytest
+
+from app.config import Settings
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ignora variáveis que existam na máquina: os testes partem só dos padrões."""
+    for name in Settings.model_fields:
+        monkeypatch.delenv(name.upper(), raising=False)
+
+
+def test_defaults_match_the_spec() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.database_url == "postgresql://rag:rag@localhost:5433/rag"
+    assert settings.test_database_url == "postgresql://rag:rag@localhost:5433/rag_test"
+    assert settings.youtube_channel_id == "UCM3vJxmuJJkk1r0yzFI9eZg"
+    assert (settings.anthropic_model, settings.anthropic_effort) == ("claude-opus-5-5", "medium")
+    assert (settings.embedding_model, settings.embedding_batch_size) == ("BAAI/bge-m3", 16)
+    assert (settings.max_videos, settings.max_pages, settings.min_duration_s) == (100, 10, 180)
+    assert (
+        settings.chunk_target_s,
+        settings.chunk_max_s,
+        settings.chunk_overlap_s,
+        settings.chunk_pause_s,
+    ) == (60.0, 90.0, 12.0, 1.0)
+    assert settings.top_k == 8
+    assert settings.youtube_api_key is None
+    assert settings.anthropic_api_key is None
+
+
+def test_environment_overrides_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TOP_K", "5")
+    assert Settings(_env_file=None).top_k == 5
+
+
+def test_empty_api_keys_count_as_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
+    monkeypatch.setenv("YOUTUBE_API_KEY", "")
+    settings = Settings(_env_file=None)
+    assert settings.anthropic_api_key is None
+    assert settings.youtube_api_key is None
+
+
+def test_api_key_does_not_leak_in_repr(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-segredo")
+    settings = Settings(_env_file=None)
+    assert "sk-segredo" not in repr(settings)
+    assert settings.anthropic_api_key is not None
+    assert settings.anthropic_api_key.get_secret_value() == "sk-segredo"

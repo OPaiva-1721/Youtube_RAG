@@ -1,0 +1,40 @@
+"""Configuração da aplicação, lida de variáveis de ambiente e do arquivo .env."""
+
+from typing import Literal
+
+from pydantic import SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    database_url: str = "postgresql://rag:rag@localhost:5433/rag"
+    test_database_url: str = "postgresql://rag:rag@localhost:5433/rag_test"
+
+    youtube_api_key: SecretStr | None = None
+    youtube_channel_id: str = "UCM3vJxmuJJkk1r0yzFI9eZg"  # Investidor Sardinha (Raul Sena)
+
+    anthropic_api_key: SecretStr | None = None
+    anthropic_model: str = "claude-opus-5-5"
+    anthropic_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+
+    embedding_model: str = "BAAI/bge-m3"
+    embedding_batch_size: int = 16
+
+    max_videos: int = 100
+    max_pages: int = 10
+    min_duration_s: int = 180
+
+    chunk_target_s: float = 60.0
+    chunk_max_s: float = 90.0
+    chunk_overlap_s: float = 12.0
+    chunk_pause_s: float = 1.0
+
+    top_k: int = 8
+
+    @field_validator("youtube_api_key", "anthropic_api_key", mode="before")
+    @classmethod
+    def _empty_key_is_missing(cls, value: object) -> object:
+        # `ANTHROPIC_API_KEY=` vazio no .env conta como chave ausente.
+        return value or None
