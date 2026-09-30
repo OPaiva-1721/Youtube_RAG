@@ -9,6 +9,25 @@ from pgvector.psycopg import register_vector
 from psycopg_pool import ConnectionPool
 
 
+def assert_is_test_database(url: str, database_url: str) -> None:
+    """Trava de segurança para fixtures que apagam o schema inteiro (ex.: `tests/conftest.py`).
+
+    Sem isso, um `.env` com `TEST_DATABASE_URL` mal configurado faria os testes de banco
+    derrubarem o schema da aplicação de verdade.
+    """
+    name = url.rsplit("/", 1)[-1]
+    if not name.endswith("_test"):
+        raise RuntimeError(
+            f"TEST_DATABASE_URL aponta para {name!r}, que não termina em _test."
+            " Corrija o .env: os testes de banco apagam o schema inteiro dessa URL."
+        )
+    if url == database_url:
+        raise RuntimeError(
+            "TEST_DATABASE_URL é igual a DATABASE_URL."
+            " Corrija o .env: os testes de banco apagam o schema inteiro dessa URL."
+        )
+
+
 def connect(url: str) -> psycopg.Connection:
     """Uma conexão avulsa, para scripts e testes."""
     conn = psycopg.connect(url, autocommit=True)

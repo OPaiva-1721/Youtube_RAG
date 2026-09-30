@@ -8,7 +8,6 @@ from typing import Any, Protocol
 import anthropic
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
-from langchain_core.runnables import Runnable
 from pydantic import BaseModel, Field
 
 from app.rag.citations import format_timestamp
@@ -52,6 +51,13 @@ class Generator(Protocol):
     def __call__(self, question: str, documents: Sequence[Document]) -> GenerationResult: ...
 
 
+class StructuredLLM(Protocol):
+    """O que o `ClaudeGenerator` precisa: devolver `{raw, parsed, parsing_error}`
+    a partir das mensagens, no formato usado pelo `_SdkStructuredLLM` (plano B da V1)."""
+
+    def invoke(self, messages: list[BaseMessage]) -> dict[str, Any]: ...
+
+
 def format_sources(documents: Sequence[Document]) -> str:
     blocks = []
     for number, document in enumerate(documents, start=1):
@@ -71,9 +77,9 @@ def build_messages(question: str, documents: Sequence[Document]) -> list[BaseMes
 
 
 class ClaudeGenerator:
-    """Gera a resposta com o modelo estruturado (ChatAnthropic.with_structured_output)."""
+    """Gera a resposta com o modelo estruturado (`_SdkStructuredLLM`, plano B da V1)."""
 
-    def __init__(self, llm: Runnable[Any, dict[str, Any]]) -> None:
+    def __init__(self, llm: StructuredLLM) -> None:
         self._llm = llm
 
     def __call__(self, question: str, documents: Sequence[Document]) -> GenerationResult:

@@ -94,7 +94,7 @@ def _to_meta(video: dict[str, Any]) -> VideoMeta:
 
 
 class GoogleYouTubeApi:
-    """Adaptador fino sobre o google-api-python-client (verificado na ingestão real)."""
+    """Adaptador fino sobre o google-api-python-client (a verificar na ingestão real)."""
 
     def __init__(self, api_key: str) -> None:
         self._client = build("youtube", "v3", developerKey=api_key, cache_discovery=False)

@@ -125,3 +125,53 @@ def test_request_follows_the_opus_5_5_rules(monkeypatch: pytest.MonkeyPatch) -> 
     assert captured["extra_body"] == {"fallbacks": "default"}
     for forbidden in ("temperature", "top_p", "top_k", "tool_choice", "tools", "thinking"):
         assert forbidden not in captured, forbidden
+
+
+def fake_response(
+    stop_reason: str = "end_turn", blocks: list[Any] | None = None
+) -> SimpleNamespace:
+    default_blocks = [SimpleNamespace(type="text", text='{"covered": true, "answer": "ok [1]."}')]
+    return SimpleNamespace(stop_reason=stop_reason, content=blocks or default_blocks)
+
+
+def build_generator_with_fake_response(
+    monkeypatch: pytest.MonkeyPatch, response: SimpleNamespace
+) -> Any:
+    """Faz `_SdkStructuredLLM` de verdade rodar contra uma resposta falsa do SDK."""
+
+    class FakeClient:
+        def __init__(self, **kwargs: Any) -> None:
+            self.beta = SimpleNamespace(messages=SimpleNamespace(create=lambda **_: response))
+
+    monkeypatch.setattr(anthropic, "Anthropic", FakeClient)
+    return build_claude_generator(api_key="sk-test", model="claude-opus-5-5", effort="medium")
+
+
+def test_sdk_adapter_parses_a_valid_json_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercita o `_SdkStructuredLLM` de verdade (não o `FakeStructuredLLM`), com uma
+    resposta no formato real do SDK: `response.content` com blocos `type`/`text`."""
+    generator = build_generator_with_fake_response(monkeypatch, fake_response())
+    assert generator("O que é CDB?", [DOC]) == GenerationResult(covered=True, answer="ok [1].")
+
+
+def test_sdk_adapter_maps_refusal_stop_reason_to_not_covered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    response = fake_response(stop_reason="refusal", blocks=[])
+    generator = build_generator_with_fake_response(monkeypatch, response)
+    assert generator("pergunta", [DOC]) == GenerationResult(covered=False, answer="")
+
+
+def test_sdk_adapter_raises_on_malformed_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    blocks = [SimpleNamespace(type="text", text="isto não é json")]
+    generator = build_generator_with_fake_response(monkeypatch, fake_response(blocks=blocks))
+    with pytest.raises(GenerationUnavailable):
+        generator("pergunta", [DOC])
+
+
+def test_sdk_adapter_raises_when_there_is_no_text_block(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resposta só com bloco de raciocínio (thinking), sem texto para fazer parse."""
+    blocks = [SimpleNamespace(type="thinking", text="raciocinando...")]
+    generator = build_generator_with_fake_response(monkeypatch, fake_response(blocks=blocks))
+    with pytest.raises(GenerationUnavailable):
+        generator("pergunta", [DOC])

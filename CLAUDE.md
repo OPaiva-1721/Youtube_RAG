@@ -11,7 +11,7 @@ Projeto de portfólio: um sistema de RAG que responde perguntas sobre os vídeos
 - O autor está aprendendo com o projeto. **Explique as decisões não óbvias** (em comentários curtos ou no resumo da tarefa), sem código "mágico".
 - Trabalhe **por fase**, na ordem do roadmap. Não adiante fases sem pedido.
 - Mudanças pequenas e revisáveis; um commit por passo lógico, mensagens em português.
-- **Núcleo à mão; LangChain + LangGraph na consulta.** Ingestão (listagem, transcrição, chunking com timestamps, SQL, idempotência) e avaliação são escritas à mão: é o diferencial do projeto. Na consulta, use as interfaces do LangChain (`Embeddings`, um `BaseRetriever` próprio sobre o nosso SQL, `ChatAnthropic`) e orquestre o `/ask` com LangGraph. Não use loaders, text splitters nem vector stores do LangChain: eles perdem os timestamps e impõem o schema deles. Não use LlamaIndex.
+- **Núcleo à mão; LangChain + LangGraph na consulta.** Ingestão (listagem, transcrição, chunking com timestamps, SQL, idempotência) e avaliação são escritas à mão: é o diferencial do projeto. Na consulta, use as interfaces do LangChain (`Embeddings`, um `BaseRetriever` próprio sobre o nosso SQL) e orquestre o `/ask` com LangGraph. Não use loaders, text splitters nem vector stores do LangChain: eles perdem os timestamps e impõem o schema deles. Não use LlamaIndex. **A geração usa o SDK oficial `anthropic` diretamente, não `ChatAnthropic`:** o `ChatAnthropic` (langchain-anthropic) injeta um campo `thinking` que o Opus 5.5 recusa (validação V1, ver [docs/validacoes.md](docs/validacoes.md)).
 - Antes de adicionar uma dependência nova, justifique.
 
 ## Stack
@@ -23,7 +23,7 @@ Projeto de portfólio: um sistema de RAG que responde perguntas sobre os vídeos
 | Banco | Postgres 16 + pgvector (imagem `pgvector/pgvector:pg16`) |
 | Busca lexical | Full-text do Postgres (`tsvector`, config `portuguese`) |
 | Embeddings | `BAAI/bge-m3` local via `sentence-transformers` (1024 dim, multilíngue), exposto como `HuggingFaceEmbeddings` (`langchain-huggingface`) |
-| Geração | Claude via `ChatAnthropic` (`langchain-anthropic`); modelo configurável, padrão `claude-opus-5-5` |
+| Geração | Claude via o SDK oficial `anthropic` (`client.beta.messages.create`); modelo configurável, padrão `claude-opus-5-5` |
 | Orquestração da consulta | LangGraph |
 | Interfaces de RAG | `langchain-core` (`Document`, `BaseRetriever`, `Embeddings`) |
 | Listagem de vídeos | YouTube Data API v3 (`google-api-python-client`) |
@@ -143,7 +143,7 @@ Agrupe os segmentos (2–5 s cada) em chunks, **preservando os timestamps**:
 
 ## Roadmap
 
-### Fase 1 — MVP (concluída)
+### Fase 1 — MVP (implementada; verificação com dados reais pendente por falta das chaves de API)
 - [x] `docker-compose.yml` + `db/schema.sql` + `.env.example`
 - [x] `youtube.py`: listar os últimos N vídeos com filtro de Shorts
 - [x] `transcript.py`: provider de legendas (Whisper pode ficar como stub)

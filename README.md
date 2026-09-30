@@ -4,7 +4,7 @@ Um RAG que responde perguntas sobre os vídeos de um canal do YouTube e **cita, 
 
 Canal usado nos testes: **O Investidor Sardinha** (finanças e investimentos, em português).
 
-> **Status:** a Fase 1 (MVP) está concluída. As próximas fases trazem fila com workers (Fase 2) e qualidade medida com avaliação e busca híbrida (Fase 3).
+> **Status:** a Fase 1 (MVP) está implementada e com toda a suíte de testes passando (unitários, integração com Postgres e o carregamento real do bge-m3). A verificação com dados reais (ingestão de vídeos de verdade e perguntas ao vivo pelo `/ask`) está pendente porque as chaves de API ainda não foram criadas neste ambiente — ver [docs/validacoes.md](docs/validacoes.md). As próximas fases trazem fila com workers (Fase 2) e qualidade medida com avaliação e busca híbrida (Fase 3).
 
 ## Como funciona
 

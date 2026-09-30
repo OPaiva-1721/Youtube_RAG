@@ -54,7 +54,7 @@ CONSULTA: POST /ask (LangChain + LangGraph)
                           └──(nada relevante)──→ decline
     retrieve.py: BaseRetriever próprio, rodando o nosso SQL no pgvector
     embed.py:    o mesmo bge-m3 da ingestão
-    generate.py: ChatAnthropic + prompt com as fontes numeradas
+    generate.py: SDK anthropic + prompt com as fontes numeradas
 ```
 
 ### Estrutura do repositório
@@ -82,7 +82,7 @@ RAG/                              # raiz do repositório
 │   └── rag/
 │       ├── embed.py              # HuggingFaceEmbeddings (bge-m3)
 │       ├── retrieve.py           # PgVectorRetriever (BaseRetriever)
-│       ├── generate.py           # prompt + ChatAnthropic → GenerationResult
+│       ├── generate.py           # prompt + SDK anthropic → GenerationResult
 │       ├── citations.py          # [n] → [Título, mm:ss](link), fontes, aviso
 │       └── graph.py              # grafo do /ask (LangGraph)
 ├── scripts/
@@ -107,10 +107,12 @@ O loop de ingestão (`pipeline.py`) e as regras de citação (`citations.py`) fi
 | `sentence-transformers` | roda o bge-m3 localmente |
 | `langchain-core` | `Document`, `BaseRetriever`, `Embeddings` e os fakes usados nos testes |
 | `langchain-huggingface` | `HuggingFaceEmbeddings` (bge-m3) |
-| `langchain-anthropic` | `ChatAnthropic` |
+| `anthropic` | geração (SDK oficial; ver nota pós-implementação abaixo) |
 | `langgraph` | grafo do `/ask` |
 | `truststore` | certificados do sistema operacional (D11) |
 | dev: `pytest`, `ruff` | testes, lint e formatação |
+
+> **Nota pós-implementação (30/09/2026):** a V1 (seção 10) reprovou o `ChatAnthropic`/`langchain-anthropic` — ele injeta um campo `thinking` que o Opus 5.5 recusa. A geração usa o plano B: o SDK oficial `anthropic` diretamente (`client.beta.messages.create`), com o mesmo contrato `GenerationResult`. Detalhes em [docs/validacoes.md](../validacoes.md), V1.
 
 ## 4. Configuração (`.env`)
 
@@ -333,6 +335,8 @@ Cada fonte vai assim na mensagem:
 ```
 
 A saída é estruturada no formato `GenerationResult`. O modelo usado é o `ANTHROPIC_MODEL`, com `effort = ANTHROPIC_EFFORT`. Também fica habilitado o fallback do lado do servidor para recusas (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`). A validação V1 (seção 10) confere se o `ChatAnthropic` suporta tudo isso.
+
+> **Nota pós-implementação (30/09/2026):** a V1 reprovou o `ChatAnthropic` (injeta `thinking`, que o Opus 5.5 recusa). `generate.py` chama o SDK oficial `anthropic` diretamente; o contrato `GenerationResult` e o restante desta seção continuam valendo. Ver [docs/validacoes.md](../validacoes.md), V1.
 
 ### Citações (`citations.py`)
 

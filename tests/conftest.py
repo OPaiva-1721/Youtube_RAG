@@ -7,7 +7,7 @@ import psycopg
 import pytest
 
 from app.config import Settings
-from app.db import connect
+from app.db import assert_is_test_database, connect
 
 SCHEMA = Path(__file__).resolve().parent.parent / "db" / "schema.sql"
 
@@ -15,7 +15,9 @@ SCHEMA = Path(__file__).resolve().parent.parent / "db" / "schema.sql"
 @pytest.fixture(scope="session")
 def test_db_url() -> str:
     """Recria o schema do banco de testes uma vez por execução do pytest."""
-    url = Settings().test_database_url
+    settings = Settings()
+    url = settings.test_database_url
+    assert_is_test_database(url, settings.database_url)
     try:
         with psycopg.connect(url, autocommit=True) as conn:
             conn.execute("DROP SCHEMA public CASCADE")
