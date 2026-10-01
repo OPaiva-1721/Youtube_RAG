@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from datetime import UTC, datetime
 
 import numpy as np
 import psycopg
@@ -7,7 +8,7 @@ from langchain_core.embeddings import Embeddings
 from psycopg_pool import ConnectionPool
 
 from app.db import create_pool
-from app.rag.retrieve import PgVectorRetriever
+from app.rag.retrieve import PgVectorRetriever, search_chunks
 
 pytestmark = pytest.mark.db
 
@@ -37,12 +38,18 @@ def pool(test_db_url: str, db: psycopg.Connection) -> Iterator[ConnectionPool]:
 
 
 def insert(
-    db: psycopg.Connection, video_id: str, title: str, index: int, start: float, vector: list[float]
+    db: psycopg.Connection,
+    video_id: str,
+    title: str,
+    index: int,
+    start: float,
+    vector: list[float],
+    published: str = "2024-03-12T15:00:00Z",
 ) -> None:
     db.execute(
-        "INSERT INTO videos (id, title, published_at) VALUES (%s, %s, '2024-03-12T15:00:00Z')"
+        "INSERT INTO videos (id, title, published_at) VALUES (%s, %s, %s)"
         " ON CONFLICT (id) DO NOTHING",
-        (video_id, title),
+        (video_id, title, published),
     )
     db.execute(
         "INSERT INTO chunks (video_id, chunk_index, start_s, end_s, text, embedding)"
@@ -71,6 +78,7 @@ def test_nearest_chunk_comes_first_with_metadata(
     assert first.metadata["start_s"] == pytest.approx(754.9)
     assert first.metadata["published_at"].year == 2024
     assert first.metadata["score"] == pytest.approx(1.0)
+    assert first.metadata["chunk_index"] == 0
 
 
 def test_k_limits_the_results(db: psycopg.Connection, pool: ConnectionPool) -> None:
@@ -83,3 +91,23 @@ def test_k_limits_the_results(db: psycopg.Connection, pool: ConnectionPool) -> N
 def test_empty_database_returns_nothing(db: psycopg.Connection, pool: ConnectionPool) -> None:
     retriever = PgVectorRetriever(pool=pool, embeddings=AxisEmbeddings(), k=8)
     assert retriever.invoke("eixo 0") == []
+
+
+def test_date_filters_keep_only_videos_in_the_range(
+    db: psycopg.Connection, pool: ConnectionPool
+) -> None:
+    insert(db, "old", "Antigo", 0, 0.0, axis(0), published="2022-05-01T12:00:00Z")
+    insert(db, "mid", "Meio", 0, 0.0, axis(0), published="2023-06-01T12:00:00Z")
+    insert(db, "new", "Novo", 0, 0.0, axis(0), published="2025-01-10T12:00:00Z")
+    vector = np.asarray(axis(0), np.float32)
+
+    def ids(**filters: datetime) -> list[str]:
+        return sorted(d.metadata["video_id"] for d in search_chunks(pool, vector, k=8, **filters))
+
+    assert ids() == ["mid", "new", "old"]
+    assert ids(published_after=datetime(2023, 1, 1, tzinfo=UTC)) == ["mid", "new"]
+    assert ids(published_before=datetime(2024, 1, 1, tzinfo=UTC)) == ["mid", "old"]
+    assert ids(
+        published_after=datetime(2023, 1, 1, tzinfo=UTC),
+        published_before=datetime(2024, 1, 1, tzinfo=UTC),
+    ) == ["mid"]
