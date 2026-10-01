@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 import pytest
@@ -8,7 +9,8 @@ from langchain_core.documents import Document
 from app.ingest.channels import ChannelInfo, ChannelNotFound, InvalidChannelUrl
 from app.ingest.jobs import JobProgress
 from app.ingest.service import JobSubmitted, JobsUnavailable
-from app.main import AppDeps, create_app
+from app.main import AppDeps, create_app, enqueue_list_channel
+from app.worker import tasks
 
 JOB_ID = UUID("11111111-1111-1111-1111-111111111111")
 CHANNEL = ChannelInfo("UCM3vJxmuJJkk1r0yzFI9eZg", "Canal Real")
@@ -138,3 +140,16 @@ def test_get_unknown_job_is_404() -> None:
 def test_get_job_with_an_invalid_id_is_422() -> None:
     with client(FakeJobs()) as c:
         assert c.get("/jobs/nao-e-um-uuid").status_code == 422
+
+
+def test_enqueue_sends_the_job_with_a_short_retry_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Com o Redis fora, o POST /channels precisa falhar rápido: uma tentativa só, em < 1 s.
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(tasks.list_channel, "apply_async", lambda **kwargs: calls.append(kwargs))
+    enqueue_list_channel(str(JOB_ID))
+    assert len(calls) == 1
+    assert calls[0]["args"] == [str(JOB_ID)]
+    assert calls[0]["retry"] is True
+    policy = calls[0]["retry_policy"]
+    assert policy["max_retries"] == 1
+    assert policy["interval_max"] < 1
