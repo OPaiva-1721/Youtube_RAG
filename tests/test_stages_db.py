@@ -14,8 +14,15 @@ from app.ingest.stages import (
     list_stage,
     transcribe_stage,
     video_status,
+    whisper_stage,
 )
-from app.ingest.transcript import Segment, Transcript, TranscriptUnavailable, YouTubeBlocked
+from app.ingest.transcript import (
+    NoCaptions,
+    Segment,
+    Transcript,
+    TranscriptUnavailable,
+    YouTubeBlocked,
+)
 from app.ingest.youtube import VideoMeta
 
 pytestmark = pytest.mark.db
@@ -114,7 +121,7 @@ def test_list_stage_respects_max_videos(db: psycopg.Connection) -> None:
 def test_transcribe_stage_saves_the_segments_and_the_source(db: psycopg.Connection) -> None:
     pending_video(db)
     provider = FakeProvider({"a": speech(30)})
-    assert transcribe_stage(db, provider, "a") is True
+    assert transcribe_stage(db, provider, "a") == "chunk"
     saved = work(db)
     assert saved["source"] == "auto"
     assert saved["segments"][0] == {"start": 0.0, "end": 3.0, "text": "palavra0"}
@@ -124,7 +131,7 @@ def test_transcribe_stage_saves_the_segments_and_the_source(db: psycopg.Connecti
 def test_transcribe_stage_without_captions_fails_the_video(db: psycopg.Connection) -> None:
     pending_video(db)
     provider = FakeProvider({"a": TranscriptUnavailable("sem legenda em português")})
-    assert transcribe_stage(db, provider, "a") is False
+    assert transcribe_stage(db, provider, "a") is None
     assert video_status(db, "a") == "failed"
     assert db.execute("SELECT error FROM videos WHERE id = 'a'").fetchone() == (
         "sem legenda em português",
@@ -148,7 +155,7 @@ def test_transcribe_stage_does_not_download_again_when_segments_exist(
         (Jsonb([{"start": 0.0, "end": 3.0, "text": "oi"}]),),
     )
     provider = FakeProvider({})
-    assert transcribe_stage(db, provider, "a") is True
+    assert transcribe_stage(db, provider, "a") == "chunk"
     assert provider.calls == []
 
 
@@ -158,12 +165,111 @@ def test_transcribe_stage_ignores_videos_that_are_not_pending(
 ) -> None:
     pending_video(db, "a", status)
     provider = FakeProvider({"a": speech(30)})
-    assert transcribe_stage(db, provider, "a") is False
+    assert transcribe_stage(db, provider, "a") is None
     assert provider.calls == []
 
 
 def test_transcribe_stage_ignores_an_unknown_video(db: psycopg.Connection) -> None:
-    assert transcribe_stage(db, FakeProvider({}), "nao-existe") is False
+    assert transcribe_stage(db, FakeProvider({}), "nao-existe") is None
+
+
+def test_transcribe_stage_routes_to_whisper_when_there_are_no_captions(
+    db: psycopg.Connection,
+) -> None:
+    pending_video(db)
+    provider = FakeProvider({"a": NoCaptions("sem legenda em português")})
+    assert transcribe_stage(db, provider, "a", whisper=True) == "whisper"
+    assert video_status(db, "a") == "pending"  # ainda não falhou: o Whisper vai tentar
+    assert db.execute("SELECT count(*) FROM video_work").fetchone() == (0,)
+
+
+def test_transcribe_stage_fails_without_captions_when_whisper_is_off(
+    db: psycopg.Connection,
+) -> None:
+    pending_video(db)
+    provider = FakeProvider({"a": NoCaptions("sem legenda em português")})
+    assert transcribe_stage(db, provider, "a", whisper=False) is None
+    assert video_status(db, "a") == "failed"
+
+
+def test_transcribe_stage_does_not_route_other_unavailability_to_whisper(
+    db: psycopg.Connection,
+) -> None:
+    pending_video(db)
+    provider = FakeProvider({"a": TranscriptUnavailable("vídeo indisponível")})
+    assert transcribe_stage(db, provider, "a", whisper=True) is None
+    assert video_status(db, "a") == "failed"
+
+
+# --- whisper --------------------------------------------------------------------------------
+
+
+def set_duration(db: psycopg.Connection, seconds: int | None) -> None:
+    db.execute("UPDATE videos SET duration_s = %s WHERE id = 'a'", (seconds,))
+
+
+def test_whisper_stage_saves_the_segments_with_the_whisper_source(db: psycopg.Connection) -> None:
+    pending_video(db)
+    set_duration(db, 600)
+    provider = FakeProvider({"a": Transcript(speech(60).segments, "whisper")})
+    assert whisper_stage(db, provider, "a", max_duration_s=5400) is True
+    row = db.execute("SELECT transcript_source FROM video_work WHERE video_id = 'a'").fetchone()
+    assert row == ("whisper",)
+
+
+def test_whisper_stage_fails_a_video_that_is_too_long_without_transcribing(
+    db: psycopg.Connection,
+) -> None:
+    pending_video(db)
+    set_duration(db, 6000)
+    provider = FakeProvider({})
+    assert whisper_stage(db, provider, "a", max_duration_s=5400) is False
+    assert provider.calls == []
+    status, error = db.execute("SELECT status, error FROM videos WHERE id = 'a'").fetchone()
+    assert status == "failed"
+    assert error == "vídeo longo demais para o Whisper (100 min; o limite é 90 min)"
+
+
+def test_whisper_stage_accepts_an_unknown_duration(db: psycopg.Connection) -> None:
+    pending_video(db)
+    set_duration(db, None)
+    provider = FakeProvider({"a": Transcript(speech(60).segments, "whisper")})
+    assert whisper_stage(db, provider, "a", max_duration_s=5400) is True
+
+
+def test_whisper_stage_resumes_without_transcribing_again(db: psycopg.Connection) -> None:
+    pending_video(db)
+    db.execute(
+        "INSERT INTO video_work (video_id, transcript_source, segments)"
+        " VALUES ('a', 'whisper', %s)",
+        (Jsonb([{"start": 0.0, "end": 1.0, "text": "x"}]),),
+    )
+    provider = FakeProvider({})
+    assert whisper_stage(db, provider, "a", max_duration_s=5400) is True
+    assert provider.calls == []
+
+
+def test_whisper_stage_fails_the_video_when_the_audio_cannot_be_used(
+    db: psycopg.Connection,
+) -> None:
+    pending_video(db)
+    provider = FakeProvider({"a": TranscriptUnavailable("não foi possível baixar o áudio")})
+    assert whisper_stage(db, provider, "a", max_duration_s=5400) is False
+    assert video_status(db, "a") == "failed"
+
+
+def test_whisper_stage_lets_a_youtube_block_propagate(db: psycopg.Connection) -> None:
+    pending_video(db)
+    with pytest.raises(YouTubeBlocked):
+        whisper_stage(db, FakeProvider({"a": YouTubeBlocked("yt-dlp")}), "a", max_duration_s=5400)
+    assert video_status(db, "a") == "pending"
+
+
+def test_whisper_stage_ignores_videos_that_are_not_pending(db: psycopg.Connection) -> None:
+    pending_video(db, status="done")
+    provider = FakeProvider({})
+    assert whisper_stage(db, provider, "a", max_duration_s=5400) is False
+    assert provider.calls == []
 
 
 # --- chunkar --------------------------------------------------------------------------------

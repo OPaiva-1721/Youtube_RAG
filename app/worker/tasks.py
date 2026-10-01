@@ -159,7 +159,7 @@ def list_channel(self: Task, job_id: str) -> None:
 def transcribe_video(self: Task, video_id: str) -> None:
     try:
         with open_conn() as conn:
-            proceed = transcribe_stage(conn, get_provider(), video_id)
+            proceed = transcribe_stage(conn, get_provider(), video_id) == "chunk"
     except YouTubeBlocked as exc:
         countdown = blocked_countdown(self.request.retries)
         log.warning("%s: o YouTube bloqueou; nova tentativa em %.0f s", video_id, countdown)
