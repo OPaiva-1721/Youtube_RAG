@@ -1,4 +1,4 @@
-# Fase 1: só o Postgres. A aplicação roda local pelo uv.
+# Fase 2: Postgres e Redis. A aplicação e os workers rodam local pelo uv.
 services:
   db:
     image: pgvector/pgvector:pg16
@@ -16,6 +16,16 @@ services:
       - ./db/create_test_db.sql:/docker-entrypoint-initdb.d/20-create-test-db.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U rag -d rag"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6380:6379" # a 6379 do host pode estar em uso por outro projeto
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 10

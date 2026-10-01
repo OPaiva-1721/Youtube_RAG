@@ -71,3 +71,9 @@ def test_unknown_llm_provider_is_rejected(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setenv("LLM_PROVIDER", "openai")
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+def test_queue_defaults() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.redis_url == "redis://localhost:6380/0"
+    assert settings.transcribe_rate_limit == "20/m"
