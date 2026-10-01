@@ -58,15 +58,17 @@ class StructuredLLM(Protocol):
     def invoke(self, messages: list[BaseMessage]) -> dict[str, Any]: ...
 
 
+def format_source(number: int, document: Document) -> str:
+    """Uma fonte numerada como o modelo a vê: cabeçalho com título, data e trecho + o texto."""
+    meta = document.metadata
+    published: datetime = meta["published_at"]
+    span = f"{format_timestamp(meta['start_s'])}–{format_timestamp(meta['end_s'])}"
+    header = f'[{number}] "{meta["title"]}" (publicado em {published:%d/%m/%Y}), trecho {span}'
+    return f"{header}\n{document.page_content}"
+
+
 def format_sources(documents: Sequence[Document]) -> str:
-    blocks = []
-    for number, document in enumerate(documents, start=1):
-        meta = document.metadata
-        published: datetime = meta["published_at"]
-        span = f"{format_timestamp(meta['start_s'])}–{format_timestamp(meta['end_s'])}"
-        header = f'[{number}] "{meta["title"]}" (publicado em {published:%d/%m/%Y}), trecho {span}'
-        blocks.append(f"{header}\n{document.page_content}")
-    return "\n\n".join(blocks)
+    return "\n\n".join(format_source(n, d) for n, d in enumerate(documents, start=1))
 
 
 def build_messages(question: str, documents: Sequence[Document]) -> list[BaseMessage]:

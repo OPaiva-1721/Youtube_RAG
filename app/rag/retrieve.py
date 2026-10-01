@@ -58,7 +58,7 @@ def search_chunks(
             conn.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
         with conn.cursor(row_factory=dict_row) as cur:
             rows = cur.execute(SEARCH_SQL.format(where=where), params).fetchall()
-    return [_to_document(row) for row in rows]
+    return [to_document(row) for row in rows]
 
 
 class PgVectorRetriever(BaseRetriever):
@@ -73,7 +73,7 @@ class PgVectorRetriever(BaseRetriever):
         return search_chunks(self.pool, vector, k=self.k)
 
 
-def _to_document(row: dict[str, Any]) -> Document:
+def to_document(row: dict[str, Any]) -> Document:
     return Document(
         page_content=row["text"],
         metadata={
@@ -84,6 +84,7 @@ def _to_document(row: dict[str, Any]) -> Document:
             "published_at": row["published_at"],
             "start_s": row["start_s"],
             "end_s": row["end_s"],
-            "score": 1.0 - float(row["distance"]),  # similaridade de cosseno
+            # similaridade de cosseno; None quando o chunk não veio de uma busca (ex.: vizinhos)
+            "score": None if row["distance"] is None else 1.0 - float(row["distance"]),
         },
     )
