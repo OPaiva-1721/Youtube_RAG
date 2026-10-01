@@ -18,5 +18,20 @@ Modo cli (01/10/2026, branch `feat/claude-cli`): `ruff format --check .` e `ruff
 
 ## Verificações com dados reais
 
-- **Ingestão real (tarefa 9 e 15): pendente.** `YOUTUBE_API_KEY` ainda não está no `.env`. Assim que a chave existir, rodar `docker compose up -d --wait` e `uv run python -m scripts.ingest --max-videos 10` duas vezes (a segunda deve dar "0 concluídos ... já processados"), depois `--max-videos 20`, e registrar aqui a data, os status finais e o total de chunks.
-- **As 5 perguntas via `/ask` (tarefa 15): pendentes.** `ANTHROPIC_API_KEY` ainda não está no `.env`. Assim que a chave existir (e a ingestão acima já tiver rodado), subir a API e fazer as 5 perguntas do roteiro do README (renda fixa, ações/dividendos, fundos imobiliários, uma fora do tema, uma com ticker), conferindo os links abertos e registrando aqui `covered`, o número de fontes e a observação sobre o ticker. Isso também fecha a parte ao vivo da V1.
+- **Ingestão real: feita em 01/10/2026.** `uv run python -m scripts.ingest --max-videos 10`: 10 concluídos, 0 com falha, 200 chunks (13 a 30 por vídeo, 17 a 41 s por vídeo na CPU), todos com legenda automática. Vídeos de 20/09 a 30/09/2026. Segunda execução: "0 concluídos, 0 com falha, 10 já processados" em 3 s, sem carregar o modelo; 0 pares `(video_id, chunk_index)` duplicados. No primeiro uso, o `sentence-transformers` baixou o bge-m3 em dois formatos (`pytorch_model.bin` e `model.safetensors`, ~4,5 GB); ficam em cache. Pendente: `--max-videos 20`.
+- **Perguntas reais: feitas em 01/10/2026, no modo `LLM_PROVIDER=cli`** (CLI `claude` 2.1.286, `CLAUDE_MODEL=claude-opus-5-5`; a 2.1.263 recusava esse modelo com "version 2.1.280 or newer is required" — o erro virou 503/evento `error`, como projetado).
+
+  | Pergunta | `/ask` | `/ask/agent` |
+  |---|---|---|
+  | O que é renda fixa? | `covered`, 6 fontes, 3 vídeos | `covered`, 11 fontes citadas de 20 vistas; 4 buscas + 1 `get_context` |
+  | Vale a pena investir em ações para receber dividendos? | **recusa** | `covered`, 15 fontes; 6 buscas (o limite) |
+  | O que o canal fala sobre fundos imobiliários? | `covered`, 2 fontes (1 vídeo) | — |
+  | Qual a melhor receita de bolo de chocolate? (fora do tema) | recusa fixa | — |
+  | O que aconteceu com OIBR3? (ticker) | `covered`, 4 fontes | `covered`, 5 fontes; 2 buscas |
+
+  Observações:
+  - **Dividendos:** a busca não falhou — o top-8 do `/search` trouxe 5 chunks que mencionam dividendos (todos do vídeo "Comprei TODAS as ações da moda"). O pipeline, com uma busca só pela pergunta crua, julgou que não cobriam a pergunta; o agente reformulou (viver de dividendos, dividend yield, tributação…) e respondeu com contraexemplos (Banco do Brasil x Petrobras). Primeiro dado concreto para a comparação pipeline x agente da Fase 3.
+  - **Ticker:** só `OIBR3` aparece escrito nas legendas destes 10 vídeos; a busca vetorial achou os trechos mesmo assim (o vídeo fala da Oi pelo nome). Tickers falados por extenso continuam o caso que a busca híbrida da Fase 3 deve cobrir.
+  - **Citações conferidas no texto dos chunks:** as duas citações que pareciam divergir entre os modos na pergunta de renda fixa (06:29 e 20:45 para "pré-fixado e IPCA+ valorizaram na marcação a mercado") estão corretas — o trecho de 20:45 diz isso literalmente. Os números 14,72% → 13,86%, 13,75% e 8,45% estão nos trechos. A legenda automática traz "PCA mais" (IPCA+), "CELIC" e "préfixado"; o modelo normalizou ao responder.
+  - A data aparece nas fontes (`sources[].published_at`) e, quando há divergência temporal, no texto ("Num vídeo de 21/09/2026"); não aparece dentro de cada link `[Título, mm:ss]`.
+  - **V1 ao vivo continua pendente:** estas perguntas usaram o CLI, não o SDK `anthropic`; a parte ao vivo da V1 só fecha com `ANTHROPIC_API_KEY`.
