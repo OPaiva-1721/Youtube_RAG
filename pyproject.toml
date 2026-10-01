@@ -38,11 +38,11 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-addopts = "-m 'not db and not slow'"
+addopts = "-m 'not db and not slow and not cli'"
 markers = [
     "db: integração com o Postgres (precisa de `docker compose up -d --wait`)",
     "slow: baixa ou carrega o modelo de embeddings",
-    "cli: executa o CLI claude de verdade (consome a assinatura; opt-in)",
+    "cli: usa o CLI `claude` de verdade e consome a assinatura (precisa do banco e do claude logado)",
 ]
 
 [dependency-groups]
