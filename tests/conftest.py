@@ -35,3 +35,18 @@ def db(test_db_url: str) -> Iterator[psycopg.Connection]:
     with connect(test_db_url) as conn:
         conn.execute("TRUNCATE videos, chunks RESTART IDENTITY CASCADE")
         yield conn
+
+
+@pytest.fixture(autouse=True)
+def _no_real_claude_cli(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nenhum teste inicia o CLI `claude` de verdade: cada execução consome a assinatura do
+    autor. Só os testes marcados com `cli` (opt-in: `uv run pytest -m cli`) passam direto."""
+    if request.node.get_closest_marker("cli"):
+        return
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError(
+            "teste tentou iniciar o CLI claude de verdade; injete um processo falso"
+        )
+
+    monkeypatch.setattr("app.rag.claude_cli._popen", refuse)

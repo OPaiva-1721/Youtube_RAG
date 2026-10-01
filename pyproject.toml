@@ -41,6 +41,7 @@ addopts = "-m 'not db and not slow'"
 markers = [
     "db: integração com o Postgres (precisa de `docker compose up -d --wait`)",
     "slow: baixa ou carrega o modelo de embeddings",
+    "cli: executa o CLI claude de verdade (consome a assinatura; opt-in)",
 ]
 
 [dependency-groups]
