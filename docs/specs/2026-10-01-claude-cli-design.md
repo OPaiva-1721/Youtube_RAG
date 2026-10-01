@@ -51,7 +51,7 @@ claude -p --output-format json --system-prompt-file <cwd>/system.txt --setting-s
 - **Com MCP** (agente): mais `--mcp-config <cwd>/mcp.json`, `--strict-mcp-config` e `--allowedTools "mcp__rag__*"`. A config vai como arquivo (`mcp.json` no `cwd` temporário), o que também mantém o token da pergunta fora da linha de comando do processo. Já o `--json-schema` vai inline, com os metacaracteres do `cmd.exe` (`&|<>^%!`) escapados como `\uXXXX` (continua JSON válido).
 - **Prompt por stdin e system prompt por arquivo:** no Windows o `claude` é um `.cmd`, e um texto multilinha (ou com `%`) como argumento quebra o parsing do `cmd.exe`. O system prompt vai em `system.txt` dentro do `cwd` temporário (`--system-prompt-file`, que não aparece no `--help` mas funciona; ver V5).
 - **`cwd` = diretório temporário vazio:** no diretório do projeto, o CLI leria o `CLAUDE.md` e as configs locais, contaminando a saída.
-- **Ambiente filtrado:** remove toda variável que começa com `ANTHROPIC_` ou `CLAUDE_CODE_USE_`, e `CLAUDE_CODE_SKIP_*_AUTH`. Preserva `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_CONFIG_DIR` e `CLAUDE_CONFIG_DIR`. Motivo: a `ANTHROPIC_API_KEY` do `.env` faria o CLI trocar a assinatura por cobrança por token.
+- **Ambiente filtrado:** remove toda variável que começa com `ANTHROPIC_`, `CLAUDE_CODE_`, `CLAUDE_AGENT_SDK_` ou `MCP_`, e os nomes `CLAUDECODE`, `CLAUDE_PID` e `CLAUDE_EFFORT`. Preserva `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_CONFIG_DIR` e `CLAUDE_CONFIG_DIR`. Motivos: (1) a `ANTHROPIC_API_KEY` do `.env` (ou outro provedor) faria o CLI trocar a assinatura por cobrança por token; (2) variáveis de uma sessão pai do Claude Code (quando a API sobe de dentro dele) fariam o filho se anexar a ela ou mudar de comportamento, por exemplo conectando o MCP em segundo plano, e o primeiro turno ficaria sem as ferramentas.
 - **Timeout:** `CLAUDE_TIMEOUT`. No Windows, `proc.kill()` só mata o wrapper `.cmd` e o Node continua vivo; por isso `taskkill /T /F /PID <pid>`. Depois do kill, o processo é recolhido com limite de 5 s; se o `taskkill` falhar, cai para `proc.kill()`. Em outros sistemas, `proc.kill()`.
 - **Envelope:** `--output-format json` devolve `{"result": ..., "is_error": ..., ...}`. Erro se `is_error`, returncode ≠ 0 ou stdout não for JSON. Com `--json-schema`, o objeto validado vem em `structured_output` (V5).
 - **Erros** viram `GenerationUnavailable` (a exceção que os endpoints já tratam). O log inclui o stderr, cortado em 500 caracteres.
@@ -93,6 +93,8 @@ START → run_cli ──covered e citação válida──→ format_answer → E
 | Token desconhecido no `/mcp` | erro de uso na ferramenta; o modelo vê, não quebra |
 | Limite de rodadas | aviso na ferramenta; o modelo responde ou recusa |
 | `covered` sem citação válida | recusa fixa |
+| O CLI responde sem chamar nenhuma ferramenta (MCP inacessível) | `GenerationUnavailable` → evento `error`; log aponta `MCP_BASE_URL` |
+| Recusa por política do modelo (modo cli) | chega como `is_error` → 503 / evento `error` (no modo api é a recusa fixa) |
 | Falha de infraestrutura numa ferramenta (ex.: banco fora) | erro genérico para o modelo; `GenerationUnavailable` → evento `error` no SSE, mesmo que o modelo responda |
 | Cliente desconecta no meio do `/ask/agent` | o stream termina sem travar o event loop (`/ask/agent` é assíncrono); o CLI em andamento vai até o fim ou até `CLAUDE_TIMEOUT` |
 

@@ -117,7 +117,7 @@ event: answer
 data: {"answer": "...", "covered": true, "sources": [...], "disclaimer": "..."}
 ```
 
-Se a API da Anthropic falhar no meio do caminho, o último evento é `error`. O agente faz no máximo `AGENT_MAX_TURNS` chamadas ao modelo (padrão 6).
+Se a geração falhar (API ou CLI) no meio do caminho, o último evento é `error`. O agente faz no máximo `AGENT_MAX_TURNS` chamadas ao modelo (padrão 6); no modo cli, o limite conta chamadas de ferramenta.
 
 A documentação interativa fica em http://localhost:8000/docs. A resposta do `/ask` tem este formato:
 
@@ -145,6 +145,7 @@ claude                               # faça login uma vez e saia
 No `.env`, defina `LLM_PROVIDER=cli` (a `ANTHROPIC_API_KEY` não é usada nesse modo) e suba a API normalmente. Os detalhes estão na [spec](docs/specs/2026-10-01-claude-cli-design.md).
 
 - O `/ask/agent` usa as ferramentas pelo servidor MCP em `/mcp/`, montado na própria API. Se você mudar a porta do uvicorn, ajuste `MCP_BASE_URL` (sempre `127.0.0.1` ou `localhost`, com a porta).
+- Uma recusa por política do modelo volta do CLI como erro (503 / evento `error`); no modo api é a recusa fixa. Um agente que responde sem chamar nenhuma ferramenta também é tratado como erro (geralmente `MCP_BASE_URL` ou porta errados).
 - Rode o uvicorn com um único processo (o padrão): as sessões do agente vivem em memória.
 - Se o cliente desconectar no meio do `/ask/agent`, o CLI que já está rodando vai até o fim (ou até `CLAUDE_TIMEOUT`) e ainda consome a assinatura.
 - **É só para uso local.** Não use esse modo numa demo pública: os outros usuários estariam consumindo a sua assinatura pessoal.

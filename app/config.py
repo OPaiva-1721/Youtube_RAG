@@ -44,7 +44,8 @@ class Settings(BaseSettings):
     chunk_pause_s: float = 1.0
 
     top_k: int = 8
-    agent_max_turns: int = 6  # rodadas do /ask/agent (chamadas ao modelo) antes da recusa
+    agent_max_turns: int = 6  # rodadas do /ask/agent (chamadas ao modelo) antes da recusa;
+    # no modo cli conta chamadas de ferramenta (o modelo é avisado para responder com o que tem)
 
     @field_validator("youtube_api_key", "anthropic_api_key", mode="before")
     @classmethod
