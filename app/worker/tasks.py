@@ -31,7 +31,13 @@ from app.ingest.transcript import (
     YouTubeBlocked,
     YouTubeCaptionsProvider,
 )
-from app.ingest.youtube import GoogleYouTubeApi, VideoLister, YouTubeApiError, YouTubeLister
+from app.ingest.youtube import (
+    GoogleYouTubeApi,
+    TransientYouTubeError,
+    VideoLister,
+    YouTubeApiError,
+    YouTubeLister,
+)
 from app.rag.embed import build_embeddings
 from app.worker.celery_app import MAX_COUNTDOWN_S, celery_app, settings
 
@@ -129,6 +135,8 @@ def list_channel(self: Task, job_id: str) -> None:
             return
         try:
             todo = list_stage(conn, get_lister(job.channel_id), job)
+        except TransientYouTubeError:
+            raise  # 5xx/429: o autoretry_for tenta de novo com backoff
         except YouTubeApiError as exc:
             # Cota estourada, chave inválida: tentar de novo não resolve. O job falha com a causa.
             set_job_status(conn, job.id, "failed", str(exc))

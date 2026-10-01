@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 from app.db import connect
 from app.ingest.jobs import create_job, job_progress
 from app.ingest.transcript import Segment, Transcript, TranscriptUnavailable, YouTubeBlocked
-from app.ingest.youtube import VideoMeta, YouTubeApiError
+from app.ingest.youtube import TransientYouTubeError, VideoMeta, YouTubeApiError
 from app.worker import tasks
 from app.worker.celery_app import celery_app
 
@@ -27,12 +27,16 @@ def speech(seconds: int = 150) -> Transcript:
 
 
 class FakeLister:
-    def __init__(self, videos: list[VideoMeta], error: Exception | None = None) -> None:
-        self.videos, self.error = videos, error
+    """`errors` são levantados um por chamada, em ordem; depois a listagem funciona."""
+
+    def __init__(self, videos: list[VideoMeta], *errors: Exception) -> None:
+        self.videos, self.errors = videos, list(errors)
+        self.calls = 0
 
     def list_recent(self, max_videos: int) -> list[VideoMeta]:
-        if self.error is not None:
-            raise self.error
+        self.calls += 1
+        if self.errors:
+            raise self.errors.pop(0)
         return self.videos[:max_videos]
 
 
@@ -125,12 +129,24 @@ def test_video_without_captions_fails_and_the_job_still_finishes(
 def test_a_failed_listing_fails_the_job_without_retrying(
     db: psycopg.Connection, world: World
 ) -> None:
-    world.lister = FakeLister([], error=YouTubeApiError("a YouTube Data API respondeu 403"))
+    world.lister = FakeLister([], YouTubeApiError("a YouTube Data API respondeu 403"))
     job_id = start_job(db)
     progress = job_progress(db, job_id)
     assert progress.status == "failed"
     assert "403" in progress.error
     assert statuses(db) == {}
+    assert world.lister.calls == 1  # cota/chave: sem retry
+
+
+def test_a_transient_listing_error_is_retried(db: psycopg.Connection, world: World) -> None:
+    world.lister = FakeLister(
+        [meta("a", 1)], TransientYouTubeError("a YouTube Data API respondeu 503")
+    )
+    world.provider = FakeProvider({"a": speech()})
+    job_id = start_job(db)
+    assert world.lister.calls == 2  # falhou com 503 e passou na 2ª tentativa
+    assert job_progress(db, job_id).status == "done"
+    assert statuses(db) == {"a": "done"}
 
 
 def test_blocked_youtube_exhausts_retries_and_fails_the_video(

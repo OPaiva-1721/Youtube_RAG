@@ -1,9 +1,19 @@
 from datetime import UTC, datetime
 from typing import Any
 
+import httplib2
 import pytest
+from googleapiclient.errors import HttpError
 
-from app.ingest.youtube import VideoMeta, YouTubeLister, parse_duration, uploads_playlist_id
+from app.ingest.youtube import (
+    GoogleYouTubeApi,
+    TransientYouTubeError,
+    VideoMeta,
+    YouTubeApiError,
+    YouTubeLister,
+    parse_duration,
+    uploads_playlist_id,
+)
 
 
 @pytest.mark.parametrize(
@@ -123,3 +133,32 @@ def test_metadata_is_converted() -> None:
             duration_s=3723,
         )
     ]
+
+
+class FailingRequest:
+    def __init__(self, status: int, reason: str) -> None:
+        response = httplib2.Response({"status": status})
+        response.reason = reason
+        self.error = HttpError(response, b"{}")
+
+    def execute(self) -> dict[str, Any]:
+        raise self.error
+
+
+@pytest.mark.parametrize("status", [500, 503, 429])
+def test_server_errors_and_throttling_are_transient(status: int) -> None:
+    # 5xx e 429 passam sozinhos: a tarefa tenta de novo com backoff.
+    with pytest.raises(TransientYouTubeError, match=str(status)):
+        GoogleYouTubeApi._execute(FailingRequest(status, "Service Unavailable"))
+
+
+@pytest.mark.parametrize("status", [400, 403, 404])
+def test_quota_and_key_errors_are_permanent(status: int) -> None:
+    with pytest.raises(YouTubeApiError, match=str(status)) as info:
+        GoogleYouTubeApi._execute(FailingRequest(status, "quotaExceeded"))
+    assert not isinstance(info.value, TransientYouTubeError)
+
+
+def test_transient_errors_are_still_api_errors() -> None:
+    # Quem só conhece YouTubeApiError (o POST /channels, que responde 503) continua pegando.
+    assert issubclass(TransientYouTubeError, YouTubeApiError)
