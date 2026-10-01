@@ -17,7 +17,6 @@ from app.ingest.channels import ChannelNotFound, ChannelRef, resolve_channel, up
 from app.ingest.pipeline import ingest
 from app.ingest.transcript import (
     FallbackTranscriptProvider,
-    WhisperProvider,
     YouTubeCaptionsProvider,
 )
 from app.ingest.youtube import GoogleYouTubeApi, YouTubeApiError, YouTubeLister
@@ -41,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     api = GoogleYouTubeApi(settings.youtube_api_key.get_secret_value())
-    provider = FallbackTranscriptProvider([YouTubeCaptionsProvider(), WhisperProvider()])
+    provider = FallbackTranscriptProvider([YouTubeCaptionsProvider()])
 
     def load_embeddings() -> Embeddings:
         log.info("Carregando o modelo %s...", settings.embedding_model)

@@ -22,7 +22,6 @@ from app.ingest.stages import chunk_stage, embed_stage, list_stage, transcribe_s
 from app.ingest.transcript import (
     FallbackTranscriptProvider,
     TranscriptProvider,
-    WhisperProvider,
     YouTubeBlocked,
     YouTubeCaptionsProvider,
 )
@@ -47,7 +46,7 @@ def open_conn() -> psycopg.Connection:
 
 
 def get_provider() -> TranscriptProvider:
-    return FallbackTranscriptProvider([YouTubeCaptionsProvider(), WhisperProvider()])
+    return FallbackTranscriptProvider([YouTubeCaptionsProvider()])
 
 
 _embeddings: Embeddings | None = None
