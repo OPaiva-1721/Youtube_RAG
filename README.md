@@ -168,7 +168,8 @@ curl localhost:8000/jobs/<job_id>
 ```
 
 - `POST /channels` aceita `@handle`, `youtube.com/@handle`, `youtube.com/channel/UC...` e o ID `UC...`, e responde 202 com o `job_id`. `GET /jobs/{id}` mostra `status` (`queued`, `listing`, `running`, `done` ou `failed`) e as contagens `total`, `done`, `failed` e `pending`.
-- Reenviar o mesmo canal não reprocessa o que já está `done`. Um vídeo que parou no meio é retomado da etapa em que estava, sem baixar a legenda de novo. `retry_failed: true` reprocessa também os que falharam.
+- Reenviar o mesmo canal não reprocessa o que já está `done`. Um vídeo que parou no meio é retomado da etapa em que estava, sem baixar a legenda de novo. `retry_failed: true` reprocessa também os que falharam (aproveitando a legenda já baixada, se a falha veio depois dela).
+- Se a área de apoio (`video_work`) de um vídeo `pending` sumir no meio do caminho, a etapa seguinte só registra um aviso e o job fica em `running`; reenviar o canal resolve.
 - Os workers rodam com `--pool=solo` (o Celery não suporta o pool padrão no Windows). O Ctrl+C no `run_workers` encerra com limpeza: cada worker termina a tarefa em andamento. Uma queda brusca de um worker só devolve a tarefa à fila depois de 1 h; para recuperar na hora, reenvie o canal.
 - O `POST /channels` gasta cota da YouTube Data API e não tem autenticação: use só localmente.
 

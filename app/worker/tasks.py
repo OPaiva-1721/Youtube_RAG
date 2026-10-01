@@ -142,6 +142,9 @@ def list_channel(self: Task, job_id: str) -> None:
             set_job_status(conn, job.id, "failed", str(exc))
             log.error("job %s: falha ao listar os vídeos: %s", job_id, exc)
             return
+    # Se o .delay() abaixo falhar, a tarefa lista de novo e, esgotados os retries, o on_failure
+    # troca o `listed` por `failed` mesmo com vídeos já enfileirados. Raro e aceito: o
+    # andamento dos vídeos continua certo, e reenviar o canal não refaz o que está `done`.
     for video_id in todo:
         transcribe_video.delay(video_id)
     log.info("job %s: %d vídeos enfileirados", job_id, len(todo))
