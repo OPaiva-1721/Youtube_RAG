@@ -2,7 +2,6 @@
 POST /search (só a busca) e GET /health.
 No modo LLM_PROVIDER=cli, monta também o /mcp/ (ferramentas do agente para o CLI)."""
 
-import json
 import logging
 import shutil
 from collections.abc import AsyncIterator, Callable
@@ -35,6 +34,7 @@ from app.rag.generate import GenerationUnavailable, build_claude_generator, buil
 from app.rag.graph import AskResponse, Retriever, ask, build_graph
 from app.rag.mcp_server import AgentSessions, McpHttp, build_mcp_http
 from app.rag.retrieve import PgVectorRetriever
+from app.sse import sse
 from app.worker.tasks import list_channel
 
 log = logging.getLogger(__name__)
@@ -219,11 +219,6 @@ def _to_hit(document: Document) -> SearchHit:
     )
 
 
-def _sse(event: str, data: object) -> str:
-    """Um evento no formato Server-Sent Events: nome + uma linha de JSON + linha em branco."""
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-
 async def agent_events(graph: CompiledStateGraph, state: dict[str, Any]) -> AsyncIterator[str]:
     """Roda o agente e emite o progresso (`tool_call`, `tool_result`) e, no fim, `answer`.
 
@@ -237,17 +232,17 @@ async def agent_events(graph: CompiledStateGraph, state: dict[str, Any]) -> Asyn
     try:
         async for mode, chunk in graph.astream(state, stream_mode=["custom", "values"]):
             if mode == "custom":
-                yield _sse(chunk["event"], chunk["data"])
+                yield sse(chunk["event"], chunk["data"])
             else:
                 final = chunk  # o modo "values" traz o estado completo depois de cada nó
     except GenerationUnavailable:
-        yield _sse("error", {"detail": "Não foi possível gerar a resposta agora."})
+        yield sse("error", {"detail": "Não foi possível gerar a resposta agora."})
         return
     except Exception:  # banco fora, bug: o cliente precisa saber que o stream acabou mal
         log.exception("Falha no /ask/agent")
-        yield _sse("error", {"detail": "Erro interno ao responder."})
+        yield sse("error", {"detail": "Erro interno ao responder."})
         return
-    yield _sse("answer", final["response"].model_dump(mode="json"))
+    yield sse("answer", final["response"].model_dump(mode="json"))
 
 
 @asynccontextmanager

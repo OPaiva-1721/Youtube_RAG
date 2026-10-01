@@ -51,6 +51,14 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6380/0"
     transcribe_rate_limit: str = "20/m"  # tarefas por minuto, para o YouTube não bloquear
 
+    # Progresso por SSE (GET /jobs/{id}/events): polling no banco, ver
+    # docs/specs/2026-10-01-fase-2b-sse-design.md.
+    jobs_poll_interval_s: float = 1.0
+    jobs_sse_max_s: float = (
+        3600.0  # passou disso, o stream fecha com `timeout`; o cliente reconecta
+    )
+    jobs_sse_heartbeat_s: float = 15.0  # comentário keep-alive para proxies não derrubarem
+
     @field_validator("youtube_api_key", "anthropic_api_key", mode="before")
     @classmethod
     def _empty_key_is_missing(cls, value: object) -> object:
