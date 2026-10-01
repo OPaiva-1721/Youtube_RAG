@@ -17,8 +17,10 @@ from app.ingest.channels import ChannelNotFound, ChannelRef, resolve_channel, up
 from app.ingest.pipeline import ingest
 from app.ingest.transcript import (
     FallbackTranscriptProvider,
+    TranscriptProvider,
     YouTubeCaptionsProvider,
 )
+from app.ingest.whisper import build_whisper_provider
 from app.ingest.youtube import GoogleYouTubeApi, YouTubeApiError, YouTubeLister
 from app.rag.embed import build_embeddings
 
@@ -40,7 +42,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     api = GoogleYouTubeApi(settings.youtube_api_key.get_secret_value())
-    provider = FallbackTranscriptProvider([YouTubeCaptionsProvider()])
+    providers: list[TranscriptProvider] = [YouTubeCaptionsProvider()]
+    if settings.whisper_enabled:
+        # Só carrega o modelo se algum vídeo não tiver legenda. Aqui não há o limite de duração
+        # (WHISPER_MAX_DURATION_S): ele vive na etapa da fila (whisper_stage).
+        providers.append(build_whisper_provider(settings))
+    provider = FallbackTranscriptProvider(providers)
 
     def load_embeddings() -> Embeddings:
         log.info("Carregando o modelo %s...", settings.embedding_model)

@@ -157,7 +157,7 @@ Além do `scripts/ingest.py` (sequencial, um canal só), a API cria **jobs** de 
 ```powershell
 docker compose up -d --wait                  # Postgres e Redis (porta 6380 do host)
 uv run python -m scripts.migrate             # uma vez, no banco que já existia (precisa da YOUTUBE_API_KEY)
-uv run python -m scripts.run_workers         # num terminal: sobe os 4 workers
+uv run python -m scripts.run_workers         # num terminal: sobe os 5 workers
 uv run uvicorn app.main:app --port 8000      # em outro terminal
 ```
 
@@ -170,8 +170,10 @@ curl localhost:8000/jobs/<job_id>
 - `POST /channels` aceita `@handle`, `youtube.com/@handle`, `youtube.com/channel/UC...` e o ID `UC...`, e responde 202 com o `job_id`. `GET /jobs/{id}` mostra `status` (`queued`, `listing`, `running`, `done` ou `failed`) e as contagens `total`, `done`, `failed` e `pending`.
 - Reenviar o mesmo canal não reprocessa o que já está `done`. Um vídeo que parou no meio é retomado da etapa em que estava, sem baixar a legenda de novo. `retry_failed: true` reprocessa também os que falharam (aproveitando a legenda já baixada, se a falha veio depois dela).
 - Se a área de apoio (`video_work`) de um vídeo `pending` sumir no meio do caminho, a etapa seguinte só registra um aviso e o job fica em `running`; reenviar o canal resolve.
-- Os workers rodam com `--pool=solo` (o Celery não suporta o pool padrão no Windows). O Ctrl+C no `run_workers` encerra com limpeza: cada worker termina a tarefa em andamento. Uma queda brusca de um worker só devolve a tarefa à fila depois de 1 h; para recuperar na hora, reenvie o canal.
+- Os workers rodam com `--pool=solo` (o Celery não suporta o pool padrão no Windows). O Ctrl+C no `run_workers` encerra com limpeza: cada worker termina a tarefa em andamento. Uma queda brusca de um worker só devolve a tarefa à fila depois de 4 h (prazo longo por causa do Whisper); para recuperar na hora, reenvie o canal.
 - O `POST /channels` gasta cota da YouTube Data API e não tem autenticação: use só localmente.
+
+**Vídeos sem legenda (Fase 2C).** Quando o vídeo não tem legenda em português, a etapa `transcribe` o manda para a fila `whisper`, que baixa o áudio com o `yt-dlp` e o transcreve localmente com o `faster-whisper` (modelo `small`, CPU, `int8`). O fluxo fica `transcribe` → `whisper` → `chunk` → `embed`, e a fonte gravada é `whisper`. A fila tem worker próprio (são 5 workers agora) para uma transcrição de minutos não travar as legendas. Vídeos acima de `WHISPER_MAX_DURATION_S` (padrão 5400 s = 90 min) falham com o motivo, sem baixar nada. O modelo (~500 MB) baixa na primeira transcrição, e o log do worker mostra a razão tempo gasto / tempo de áudio de cada vídeo. Se o YouTube bloquear o download do áudio, o vídeo segue o mesmo backoff do bloqueio de legendas. Vídeo indisponível ou com restrição não vai para o Whisper (o download falharia igual). Para desligar: `WHISPER_ENABLED=false`. O `scripts/ingest.py` sequencial também usa o Whisper como fallback (sem o limite de duração). Detalhes na [spec](docs/specs/2026-10-01-fase-2c-whisper-design.md).
 
 Para acompanhar sem ficar consultando, `GET /jobs/<job_id>/events` transmite o progresso por SSE:
 
@@ -192,6 +194,7 @@ uv run pytest            # unitários (sem rede e sem banco)
 uv run pytest -m db      # integração com o Postgres (docker compose up -d --wait)
 uv run pytest -m slow    # carrega o bge-m3 de verdade
 uv run pytest -m cli     # ponta a ponta com o CLI claude de verdade (consome a assinatura)
+uv run pytest -m whisper # baixa o modelo do Whisper e transcreve um áudio curto de verdade
 uv run ruff check . && uv run ruff format --check .
 ```
 
@@ -204,7 +207,7 @@ uv run ruff check . && uv run ruff format --check .
 
 ## Roadmap
 
-- **Fase 2, backend de verdade:** 2A (jobs e fila com Celery + Redis: `POST /channels`, `GET /jobs/{id}`) implementada; 2B (progresso por SSE) implementada; 2C (Whisper de verdade) pendente.
+- **Fase 2, backend de verdade:** 2A (jobs e fila com Celery + Redis: `POST /channels`, `GET /jobs/{id}`) implementada; 2B (progresso por SSE) implementada; 2C (Whisper de verdade como fallback de transcrição) implementada.
 - **Fase 3, qualidade medida:**
   - dataset de avaliação, com hit@k (tolerância de ±30 s) e MRR;
   - busca híbrida com RRF e reranker;
