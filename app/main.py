@@ -8,19 +8,23 @@ import shutil
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Any
+from uuid import UUID
 
 import truststore
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.documents import Document
 from langgraph.graph.state import CompiledStateGraph
-from pydantic import BaseModel, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 from starlette.types import Receive, Scope, Send
 
 from app.config import Settings
 from app.db import create_pool
+from app.ingest.channels import ChannelNotFound, InvalidChannelUrl
+from app.ingest.service import JobsService, JobsUnavailable, PgJobsService
+from app.ingest.youtube import GoogleYouTubeApi
 from app.rag.agent import ClaudeAgentLLM, build_agent_graph, initial_state
 from app.rag.agent_cli import build_agent_cli_graph, initial_cli_state
 from app.rag.agent_tools import AgentStore, PgAgentStore
@@ -31,6 +35,7 @@ from app.rag.generate import GenerationUnavailable, build_claude_generator, buil
 from app.rag.graph import AskResponse, Retriever, ask, build_graph
 from app.rag.mcp_server import AgentSessions, McpHttp, build_mcp_http
 from app.rag.retrieve import PgVectorRetriever
+from app.worker.tasks import list_channel
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +68,36 @@ class SearchResponse(BaseModel):
     results: list[SearchHit]
 
 
+class ChannelRequest(BaseModel):
+    url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+    max_videos: int = Field(default=100, ge=1, le=500)
+    retry_failed: bool = False
+
+
+class ChannelOut(BaseModel):
+    id: str
+    title: str
+
+
+class JobCreated(BaseModel):
+    job_id: UUID
+    channel: ChannelOut
+    status: str
+
+
+class JobOut(BaseModel):
+    id: UUID
+    channel: ChannelOut
+    status: str
+    max_videos: int
+    total: int
+    done: int
+    failed: int
+    pending: int
+    error: str | None
+    created_at: datetime
+
+
 @dataclass
 class AppDeps:
     retriever: Retriever
@@ -71,6 +106,7 @@ class AppDeps:
     agent_graph: CompiledStateGraph | None = None  # None quando a geração não está configurada
     agent_input: Callable[[str], Any] = initial_state  # estado inicial do grafo do agente
     mcp_http: McpHttp | None = None  # só no modo cli
+    jobs: JobsService | None = None  # POST /channels e GET /jobs/{id}
 
 
 @dataclass
@@ -118,6 +154,21 @@ def build_generation(settings: Settings, retriever: Retriever, store: AgentStore
     )
 
 
+def enqueue_list_channel(job_id: str) -> None:
+    """Enfileira a listagem. Com o Redis fora do ar, falha rápido (uma tentativa curta) para o
+    POST /channels responder 503 em vez de travar."""
+    list_channel.apply_async(
+        args=[job_id],
+        retry=True,
+        retry_policy={
+            "max_retries": 1,
+            "interval_start": 0,
+            "interval_step": 0.2,
+            "interval_max": 0.5,
+        },
+    )
+
+
 def build_deps(settings: Settings) -> tuple[AppDeps, Callable[[], None]]:
     """Monta as dependências reais e devolve também a função que libera os recursos."""
     truststore.inject_into_ssl()  # rede com inspeção de TLS: usa os certificados do sistema
@@ -126,6 +177,12 @@ def build_deps(settings: Settings) -> tuple[AppDeps, Callable[[], None]]:
     retriever = PgVectorRetriever(pool=pool, embeddings=embeddings, k=settings.top_k)
     store = PgAgentStore(pool=pool, embeddings=embeddings)
     generation = build_generation(settings, retriever, store)
+    youtube = (
+        GoogleYouTubeApi(settings.youtube_api_key.get_secret_value())
+        if settings.youtube_api_key is not None
+        else None
+    )
+    jobs = PgJobsService(pool, youtube, enqueue_list_channel)
 
     def check_db() -> bool:
         try:
@@ -142,6 +199,7 @@ def build_deps(settings: Settings) -> tuple[AppDeps, Callable[[], None]]:
         agent_graph=generation.agent_graph,
         agent_input=generation.agent_input,
         mcp_http=generation.mcp_http,
+        jobs=jobs,
     )
     return deps, pool.close
 
@@ -261,6 +319,43 @@ def create_app(deps: AppDeps | None = None) -> FastAPI:
     def search_endpoint(body: QuestionRequest, request: Request) -> SearchResponse:
         current: AppDeps = request.app.state.deps
         return SearchResponse(results=[_to_hit(d) for d in current.retriever.invoke(body.question)])
+
+    @app.post("/channels", response_model=JobCreated, status_code=202)
+    def create_channel_job(body: ChannelRequest, request: Request) -> JobCreated:
+        jobs = request.app.state.deps.jobs
+        if jobs is None:
+            raise HTTPException(status_code=503, detail="O serviço de jobs não está configurado.")
+        try:
+            submitted = jobs.submit(body.url, body.max_videos, body.retry_failed)
+        except InvalidChannelUrl as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except ChannelNotFound as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except JobsUnavailable as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        channel = ChannelOut(id=submitted.channel.id, title=submitted.channel.title)
+        return JobCreated(job_id=submitted.job_id, channel=channel, status=submitted.status)
+
+    @app.get("/jobs/{job_id}", response_model=JobOut)
+    def get_job_progress(job_id: UUID, request: Request) -> JobOut:
+        jobs = request.app.state.deps.jobs
+        if jobs is None:
+            raise HTTPException(status_code=503, detail="O serviço de jobs não está configurado.")
+        progress = jobs.get(job_id)
+        if progress is None:
+            raise HTTPException(status_code=404, detail="Job não encontrado.")
+        return JobOut(
+            id=progress.id,
+            channel=ChannelOut(id=progress.channel_id, title=progress.channel_title),
+            status=progress.status,
+            max_videos=progress.max_videos,
+            total=progress.total,
+            done=progress.done,
+            failed=progress.failed,
+            pending=progress.pending,
+            error=progress.error,
+            created_at=progress.created_at,
+        )
 
     @app.get("/health")
     def health(request: Request) -> dict[str, str]:
