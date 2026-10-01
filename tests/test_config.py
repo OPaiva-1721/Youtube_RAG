@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 
 from app.config import Settings
 
@@ -56,3 +57,17 @@ def test_chunking_params_come_from_settings(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("CHUNK_OVERLAP_S", "30")
     params = Settings(_env_file=None).chunking_params()
     assert params == ChunkingParams(target_s=60.0, max_s=90.0, overlap_s=30.0, pause_s=1.0)
+
+
+def test_cli_provider_defaults() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.llm_provider == "api"
+    assert (settings.claude_cli, settings.claude_model) == ("claude", "")
+    assert settings.claude_timeout == 180.0
+    assert settings.mcp_base_url == "http://127.0.0.1:8000"
+
+
+def test_unknown_llm_provider_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

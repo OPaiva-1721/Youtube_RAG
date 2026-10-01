@@ -21,6 +21,14 @@ class Settings(BaseSettings):
     anthropic_model: str = "claude-opus-5-5"
     anthropic_effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
 
+    # "api" = SDK anthropic (cobrança por token); "cli" = CLI `claude` com a assinatura Pro/Max,
+    # só para uso local (ver docs/specs/2026-10-01-claude-cli-design.md).
+    llm_provider: Literal["api", "cli"] = "api"
+    claude_cli: str = "claude"
+    claude_model: str = ""  # vazio = modelo padrão do CLI
+    claude_timeout: float = 180.0  # segundos por execução; o agente faz várias rodadas
+    mcp_base_url: str = "http://127.0.0.1:8000"  # onde o CLI acha o /mcp desta API
+
     embedding_model: str = "BAAI/bge-m3"
     embedding_batch_size: int = 16
 
