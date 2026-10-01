@@ -6,6 +6,7 @@ liga cada chamada de ferramenta ao registro de fontes [n] daquela pergunta. As s
 memória, então o modo `cli` exige um único processo do uvicorn.
 """
 
+import logging
 import queue
 import secrets
 import threading
@@ -28,12 +29,16 @@ from app.rag.agent_tools import (
     run_tool,
 )
 
+log = logging.getLogger(__name__)
+
 TOKEN_HEADER = "X-Ask-Token"
 LIMIT_TEXT = (
     "Limite de buscas atingido. Responda agora com os trechos que você já tem"
     " (ou covered = false, se eles não bastarem)."
 )
 UNKNOWN_SESSION_TEXT = "Sessão desconhecida ou encerrada."
+# Genérico de propósito: o texto cru do erro (psycopg etc.) não deve chegar ao modelo.
+INTERNAL_ERROR_TEXT = "Erro interno ao executar a ferramenta."
 
 # As mesmas ferramentas do modo api, menos submit_answer: aqui a resposta final sai pelo
 # --json-schema do CLI.
@@ -54,19 +59,28 @@ class AgentSession:
     store: AgentStore
     max_calls: int
     registry: SourceRegistry = field(default_factory=SourceRegistry)
-    events: queue.Queue = field(default_factory=queue.Queue)  # lida pelo grafo para o SSE
+    events: queue.Queue[dict[str, Any]] = field(
+        default_factory=queue.Queue
+    )  # lida pelo grafo para o SSE
     calls: int = 0
+    failure: Exception | None = None  # falha de infraestrutura; o grafo a transforma em erro
     # O CLI pode pedir duas ferramentas ao mesmo tempo (duas requisições HTTP em paralelo):
     # o lock serializa as chamadas para o registro numerar sem corrida.
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def call(self, name: str, arguments: dict[str, Any]) -> ToolOutcome:
         with self._lock:
+            # O limite conta toda chamada, inclusive as recusadas por entrada inválida.
             if self.calls >= self.max_calls:
                 return ToolOutcome(LIMIT_TEXT, is_error=True)
             self.calls += 1
             self.events.put({"event": "tool_call", "data": {"name": name, "input": arguments}})
-            outcome = run_tool(name, arguments, self.store, self.registry)
+            try:
+                outcome = run_tool(name, arguments, self.store, self.registry)
+            except Exception as exc:  # banco fora, bug: o grafo transforma em erro (não em recusa)
+                log.exception("Falha ao executar a ferramenta %s", name)
+                self.failure = exc
+                outcome = ToolOutcome(INTERNAL_ERROR_TEXT, is_error=True)
             data = {"name": name, "new_sources": outcome.new_sources, "error": outcome.is_error}
             self.events.put({"event": "tool_result", "data": data})
             return outcome

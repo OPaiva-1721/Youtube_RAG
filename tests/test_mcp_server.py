@@ -1,4 +1,6 @@
 import queue
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -6,10 +8,15 @@ import anyio
 import mcp_types as types
 from langchain_core.documents import Document
 from mcp.client import Client
+from starlette.applications import Starlette
+from starlette.routing import Mount
+from starlette.testclient import TestClient
 
 from app.rag.agent_tools import SUBMIT_ANSWER, TOOLS, DateRange, VideoInfo
 from app.rag.mcp_server import (
+    INTERNAL_ERROR_TEXT,
     LIMIT_TEXT,
+    TOKEN_HEADER,
     UNKNOWN_SESSION_TEXT,
     AgentSessions,
     build_mcp_http,
@@ -144,7 +151,53 @@ def test_invalid_input_is_a_tool_error() -> None:
     assert result.is_error
 
 
-def test_build_mcp_http_exposes_asgi_app_and_run() -> None:
-    mcp_http = build_mcp_http(AgentSessions(FakeStore(), max_calls=6))
-    assert callable(mcp_http.asgi)
-    assert callable(mcp_http.run)
+class BrokenStore(FakeStore):
+    def search(self, query: str, k: int, dates: DateRange) -> list[Document]:
+        raise RuntimeError("conexão recusada")
+
+
+def test_infrastructure_failure_is_a_generic_tool_error_and_recorded() -> None:
+    sessions = AgentSessions(BrokenStore(), max_calls=6)
+    with sessions.open() as session:
+        result = call_tool(sessions, session.token, "search_transcripts", {"query": "CDB"})
+        events = drain(session.events)
+    assert result.is_error
+    assert result.content[0].text == INTERNAL_ERROR_TEXT
+    assert [e["event"] for e in events] == ["tool_call", "tool_result"]
+    assert events[1]["data"] == {"name": "search_transcripts", "new_sources": 0, "error": True}
+    assert isinstance(session.failure, RuntimeError)
+
+
+def rpc_call(client: TestClient, headers: dict[str, str]) -> dict[str, Any]:
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "search_transcripts", "arguments": {"query": "CDB"}},
+    }
+    response = client.post("/mcp/", json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()["result"]
+
+
+def test_http_path_uses_the_token_header() -> None:
+    """Caminho real: Mount em /mcp, barra final, checagem de Host e o header X-Ask-Token."""
+    sessions = AgentSessions(FakeStore(), max_calls=6)
+    mcp_http = build_mcp_http(sessions)
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        async with mcp_http.run():
+            yield
+
+    app = Starlette(routes=[Mount("/mcp", app=mcp_http.asgi)], lifespan=lifespan)
+    base = {"Accept": "application/json, text/event-stream"}
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        with sessions.open() as session:
+            ok = rpc_call(client, {**base, TOKEN_HEADER: session.token})
+            assert not ok.get("isError")
+            assert ok["content"][0]["text"].startswith('[1] "Vídeo A"')
+            assert len(session.registry.documents) == 2
+        anonymous = rpc_call(client, base)
+        assert anonymous["isError"] is True
+        assert anonymous["content"][0]["text"] == UNKNOWN_SESSION_TEXT

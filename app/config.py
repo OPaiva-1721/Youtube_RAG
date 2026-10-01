@@ -27,7 +27,9 @@ class Settings(BaseSettings):
     claude_cli: str = "claude"
     claude_model: str = ""  # vazio = modelo padrão do CLI
     claude_timeout: float = 180.0  # segundos por execução; o agente faz várias rodadas
-    mcp_base_url: str = "http://127.0.0.1:8000"  # onde o CLI acha o /mcp desta API
+    # Onde o CLI acha o /mcp desta API. Use 127.0.0.1 ou localhost COM porta explícita: a
+    # proteção contra DNS rebinding do SDK MCP recusa outros Hosts com 421.
+    mcp_base_url: str = "http://127.0.0.1:8000"
 
     embedding_model: str = "BAAI/bge-m3"
     embedding_batch_size: int = 16
