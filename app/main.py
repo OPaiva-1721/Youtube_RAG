@@ -1,32 +1,43 @@
 """API HTTP: POST /ask (resposta com citações), POST /ask/agent (o mesmo, com um agente e SSE),
-POST /search (só a busca) e GET /health."""
+POST /search (só a busca) e GET /health.
+No modo LLM_PROVIDER=cli, monta também o /mcp/ (ferramentas do agente para o CLI)."""
 
 import json
 import logging
-from collections.abc import AsyncIterator, Callable, Iterator
+import shutil
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date
-from typing import Annotated
+from typing import Annotated, Any
 
 import truststore
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import PlainTextResponse, StreamingResponse
 from langchain_core.documents import Document
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, StringConstraints
+from starlette.types import Receive, Scope, Send
 
 from app.config import Settings
 from app.db import create_pool
 from app.rag.agent import ClaudeAgentLLM, build_agent_graph, initial_state
-from app.rag.agent_tools import PgAgentStore
+from app.rag.agent_cli import build_agent_cli_graph, initial_cli_state
+from app.rag.agent_tools import AgentStore, PgAgentStore
 from app.rag.citations import format_timestamp, youtube_url
+from app.rag.claude_cli import ClaudeCli
 from app.rag.embed import build_embeddings
-from app.rag.generate import GenerationUnavailable, build_claude_generator
+from app.rag.generate import GenerationUnavailable, build_claude_generator, build_cli_generator
 from app.rag.graph import AskResponse, Retriever, ask, build_graph
+from app.rag.mcp_server import AgentSessions, McpHttp, build_mcp_http
 from app.rag.retrieve import PgVectorRetriever
 
 log = logging.getLogger(__name__)
+
+NOT_CONFIGURED = (
+    "A geração de respostas não está configurada"
+    " (falta ANTHROPIC_API_KEY ou, com LLM_PROVIDER=cli, o CLI claude)."
+)
 
 # Os espaços das pontas são removidos antes de validar: "   " vira "" e é recusado (422).
 Question = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
@@ -55,9 +66,56 @@ class SearchResponse(BaseModel):
 @dataclass
 class AppDeps:
     retriever: Retriever
-    ask_graph: CompiledStateGraph | None  # None quando não há ANTHROPIC_API_KEY
+    ask_graph: CompiledStateGraph | None  # None quando a geração não está configurada
     check_db: Callable[[], bool]
-    agent_graph: CompiledStateGraph | None = None  # None quando não há ANTHROPIC_API_KEY
+    agent_graph: CompiledStateGraph | None = None  # None quando a geração não está configurada
+    agent_input: Callable[[str], Any] = initial_state  # estado inicial do grafo do agente
+    mcp_http: McpHttp | None = None  # só no modo cli
+
+
+@dataclass
+class Generation:
+    """O que depende do provider: os grafos do /ask e do /ask/agent e, no modo cli, o /mcp."""
+
+    ask_graph: CompiledStateGraph | None = None
+    agent_graph: CompiledStateGraph | None = None
+    agent_input: Callable[[str], Any] = initial_state
+    mcp_http: McpHttp | None = None
+
+
+def build_generation(settings: Settings, retriever: Retriever, store: AgentStore) -> Generation:
+    if settings.llm_provider == "cli":
+        executable = shutil.which(settings.claude_cli)
+        if executable is None:
+            log.warning(
+                "CLI %r não encontrado no PATH: /ask e /ask/agent respondem 503; /search funciona.",
+                settings.claude_cli,
+            )
+            return Generation()
+        cli = ClaudeCli(
+            executable=executable, model=settings.claude_model, timeout_s=settings.claude_timeout
+        )
+        sessions = AgentSessions(store, max_calls=settings.agent_max_turns)
+        mcp_url = f"{settings.mcp_base_url.rstrip('/')}/mcp/"
+        log.info("Geração pelo CLI claude (assinatura); ferramentas do agente em %s", mcp_url)
+        return Generation(
+            ask_graph=build_graph(retriever, build_cli_generator(cli)),
+            agent_graph=build_agent_cli_graph(cli, sessions, mcp_url),
+            agent_input=initial_cli_state,
+            mcp_http=build_mcp_http(sessions),
+        )
+    if settings.anthropic_api_key is None:
+        log.warning("ANTHROPIC_API_KEY ausente: /ask e /ask/agent respondem 503; /search funciona.")
+        return Generation()
+    claude = {
+        "api_key": settings.anthropic_api_key.get_secret_value(),
+        "model": settings.anthropic_model,
+        "effort": settings.anthropic_effort,
+    }
+    return Generation(
+        ask_graph=build_graph(retriever, build_claude_generator(**claude)),
+        agent_graph=build_agent_graph(ClaudeAgentLLM(**claude), store, settings.agent_max_turns),
+    )
 
 
 def build_deps(settings: Settings) -> tuple[AppDeps, Callable[[], None]]:
@@ -66,18 +124,8 @@ def build_deps(settings: Settings) -> tuple[AppDeps, Callable[[], None]]:
     pool = create_pool(settings.database_url)
     embeddings = build_embeddings(settings.embedding_model, settings.embedding_batch_size)
     retriever = PgVectorRetriever(pool=pool, embeddings=embeddings, k=settings.top_k)
-    graph = agent_graph = None
-    if settings.anthropic_api_key is None:
-        log.warning("ANTHROPIC_API_KEY ausente: /ask e /ask/agent respondem 503; /search funciona.")
-    else:
-        claude = {
-            "api_key": settings.anthropic_api_key.get_secret_value(),
-            "model": settings.anthropic_model,
-            "effort": settings.anthropic_effort,
-        }
-        graph = build_graph(retriever, build_claude_generator(**claude))
-        store = PgAgentStore(pool=pool, embeddings=embeddings)
-        agent_graph = build_agent_graph(ClaudeAgentLLM(**claude), store, settings.agent_max_turns)
+    store = PgAgentStore(pool=pool, embeddings=embeddings)
+    generation = build_generation(settings, retriever, store)
 
     def check_db() -> bool:
         try:
@@ -87,7 +135,14 @@ def build_deps(settings: Settings) -> tuple[AppDeps, Callable[[], None]]:
         except Exception:  # qualquer falha de conexão conta como indisponível
             return False
 
-    deps = AppDeps(retriever=retriever, ask_graph=graph, check_db=check_db, agent_graph=agent_graph)
+    deps = AppDeps(
+        retriever=retriever,
+        ask_graph=generation.ask_graph,
+        check_db=check_db,
+        agent_graph=generation.agent_graph,
+        agent_input=generation.agent_input,
+        mcp_http=generation.mcp_http,
+    )
     return deps, pool.close
 
 
@@ -111,15 +166,16 @@ def _sse(event: str, data: object) -> str:
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def agent_events(graph: CompiledStateGraph, question: str) -> Iterator[str]:
+async def agent_events(graph: CompiledStateGraph, state: dict[str, Any]) -> AsyncIterator[str]:
     """Roda o agente e emite o progresso (`tool_call`, `tool_result`) e, no fim, `answer`.
 
     Quando o stream começa, o status HTTP já foi 200, então uma falha no meio do caminho
-    vira o evento `error` em vez de um 503.
+    vira o evento `error` em vez de um 503. É assíncrono para que o cancelamento (cliente
+    que desconecta) não bloqueie o event loop, que também atende as chamadas /mcp/ do CLI.
     """
     final = None
     try:
-        for mode, chunk in graph.stream(initial_state(question), stream_mode=["custom", "values"]):
+        async for mode, chunk in graph.astream(state, stream_mode=["custom", "values"]):
             if mode == "custom":
                 yield _sse(chunk["event"], chunk["data"])
             else:
@@ -134,29 +190,50 @@ def agent_events(graph: CompiledStateGraph, question: str) -> Iterator[str]:
     yield _sse("answer", final["response"].model_dump(mode="json"))
 
 
+@asynccontextmanager
+async def _mcp_running(deps: AppDeps) -> AsyncIterator[None]:
+    """O transporte HTTP do MCP precisa do gerenciador de sessões rodando (só no modo cli).
+    Sub-apps montadas não recebem o lifespan do FastAPI, então ele é ligado aqui."""
+    if deps.mcp_http is None:
+        yield
+        return
+    async with deps.mcp_http.run():
+        yield
+
+
+async def mcp_endpoint(scope: Scope, receive: Receive, send: Send) -> None:
+    """O /mcp/: repassa ao servidor MCP no modo cli; no modo api, não existe (404).
+    A rota é montada sempre porque as dependências só são criadas no lifespan."""
+    mcp_http = scope["app"].state.deps.mcp_http
+    if mcp_http is None:
+        await PlainTextResponse("Not Found", status_code=404)(scope, receive, send)
+        return
+    await mcp_http.asgi(scope, receive, send)
+
+
 def create_app(deps: AppDeps | None = None) -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if deps is not None:  # os testes injetam dependências falsas
             app.state.deps = deps
-            yield
+            async with _mcp_running(deps):
+                yield
             return
         app.state.deps, close = build_deps(Settings())
         try:
-            yield
+            async with _mcp_running(app.state.deps):
+                yield
         finally:
             close()
 
     app = FastAPI(title="Pergunte ao Canal", lifespan=lifespan)
+    app.mount("/mcp", mcp_endpoint)
 
     @app.post("/ask", response_model=AskResponse)
     def ask_endpoint(body: QuestionRequest, request: Request) -> AskResponse:
         current: AppDeps = request.app.state.deps
         if current.ask_graph is None:
-            raise HTTPException(
-                status_code=503,
-                detail="A geração de respostas não está configurada (falta ANTHROPIC_API_KEY).",
-            )
+            raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
         try:
             return ask(current.ask_graph, body.question)
         except GenerationUnavailable as exc:
@@ -169,12 +246,9 @@ def create_app(deps: AppDeps | None = None) -> FastAPI:
     def ask_agent_endpoint(body: QuestionRequest, request: Request) -> StreamingResponse:
         current: AppDeps = request.app.state.deps
         if current.agent_graph is None:
-            raise HTTPException(
-                status_code=503,
-                detail="A geração de respostas não está configurada (falta ANTHROPIC_API_KEY).",
-            )
+            raise HTTPException(status_code=503, detail=NOT_CONFIGURED)
         return StreamingResponse(
-            agent_events(current.agent_graph, body.question),
+            agent_events(current.agent_graph, current.agent_input(body.question)),
             media_type="text/event-stream",
             headers={"Cache-Control": "no-cache"},
         )
