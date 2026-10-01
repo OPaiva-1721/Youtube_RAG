@@ -50,6 +50,7 @@ RAG/                          # raiz do repositório
 │   ├── main.py               # FastAPI: /ask, /ask/agent, /search, /health
 │   ├── config.py
 │   ├── db.py                 # pool de conexões
+│   ├── sse.py                # formato dos eventos SSE
 │   ├── ingest/
 │   │   ├── youtube.py        # listar últimos N vídeos + metadados
 │   │   ├── transcript.py     # TranscriptProvider (legenda → fallback Whisper)
@@ -57,6 +58,7 @@ RAG/                          # raiz do repositório
 │   │   ├── pipeline.py       # loop por vídeo + transação
 │   │   ├── channels.py       # URL do canal → ID, resolução pela API
 │   │   ├── jobs.py           # SQL dos jobs e progresso calculado
+│   │   ├── events.py         # progresso do job como eventos SSE (polling)
 │   │   ├── stages.py         # as 4 etapas (listar, transcrever, chunkar, embedar)
 │   │   └── service.py        # serviço de jobs usado pela API
 │   ├── worker/
@@ -174,7 +176,7 @@ Agrupe os segmentos (2–5 s cada) em chunks, **preservando os timestamps**:
 
 ### Fase 2 — Backend de verdade
 - [x] 2A: `POST /channels {url, max_videos}` cria um job; Redis + Celery com um worker por etapa (listar, transcrever, chunkar, embedar), retry e backoff ([spec](docs/specs/2026-10-01-fase-2a-jobs-design.md))
-- [ ] 2B: status em tempo real via SSE (`142/300 vídeos processados`)
+- [x] 2B: progresso de jobs em tempo real via SSE, `GET /jobs/{id}/events` (`142/300 vídeos processados`) ([spec](docs/specs/2026-10-01-fase-2b-sse-design.md))
 - [ ] 2C: fallback real para Whisper
 
 ### Fase 3 — Qualidade medida
