@@ -115,6 +115,18 @@ class GoogleYouTubeApi:
         )
         return self._execute(request).get("items", [])
 
+    def channel(
+        self, *, channel_id: str | None = None, handle: str | None = None
+    ) -> dict[str, Any] | None:
+        """O canal pelo ID ou pelo handle (`forHandle`). Devolve None se não existir."""
+        params: dict[str, Any] = {"part": "snippet"}
+        if channel_id is not None:
+            params["id"] = channel_id
+        else:
+            params["forHandle"] = f"@{handle}"
+        items = self._execute(self._client.channels().list(**params)).get("items", [])
+        return items[0] if items else None
+
     @staticmethod
     def _execute(request: Any) -> dict[str, Any]:
         try:
