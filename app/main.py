@@ -13,7 +13,7 @@ from typing import Annotated, Any
 
 import truststore
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.documents import Document
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, StringConstraints
@@ -172,6 +172,8 @@ async def agent_events(graph: CompiledStateGraph, state: dict[str, Any]) -> Asyn
     Quando o stream começa, o status HTTP já foi 200, então uma falha no meio do caminho
     vira o evento `error` em vez de um 503. É assíncrono para que o cancelamento (cliente
     que desconecta) não bloqueie o event loop, que também atende as chamadas /mcp/ do CLI.
+    Na desconexão o stream termina sem bloquear, mas o CLI já em execução segue até acabar ou
+    estourar CLAUDE_TIMEOUT (gastando cota da assinatura); a sessão é removida quando ele termina.
     """
     final = None
     try:
@@ -197,6 +199,8 @@ async def _mcp_running(deps: AppDeps) -> AsyncIterator[None]:
     if deps.mcp_http is None:
         yield
         return
+    # session_manager.run() só pode ser entrado uma vez por McpHttp (mcp 2.2): cada
+    # app/lifespan precisa do seu próprio build_mcp_http.
     async with deps.mcp_http.run():
         yield
 
@@ -204,11 +208,11 @@ async def _mcp_running(deps: AppDeps) -> AsyncIterator[None]:
 async def mcp_endpoint(scope: Scope, receive: Receive, send: Send) -> None:
     """O /mcp/: repassa ao servidor MCP no modo cli; no modo api, não existe (404).
     A rota é montada sempre porque as dependências só são criadas no lifespan."""
-    mcp_http = scope["app"].state.deps.mcp_http
-    if mcp_http is None:
-        await PlainTextResponse("Not Found", status_code=404)(scope, receive, send)
+    deps = getattr(scope["app"].state, "deps", None)
+    if deps is None or deps.mcp_http is None:
+        await JSONResponse({"detail": "Not Found"}, status_code=404)(scope, receive, send)
         return
-    await mcp_http.asgi(scope, receive, send)
+    await deps.mcp_http.asgi(scope, receive, send)
 
 
 def create_app(deps: AppDeps | None = None) -> FastAPI:

@@ -1,15 +1,20 @@
+import asyncio
 import json
+import threading
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
+import anyio
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.documents import Document
+from langgraph.config import get_stream_writer
+from langgraph.graph import END, START, StateGraph
 
 from app.config import Settings
-from app.main import AppDeps, build_generation, create_app
+from app.main import AppDeps, agent_events, build_generation, create_app
 from app.rag.agent import build_agent_graph
 from app.rag.agent_cli import build_agent_cli_graph, initial_cli_state
 from app.rag.claude_cli import McpServer
@@ -224,7 +229,9 @@ def test_ask_agent_in_cli_mode_streams_progress_and_the_answer() -> None:
 
 def test_mcp_does_not_exist_in_api_mode() -> None:
     with make_client() as client:
-        assert client.post("/mcp/", json={}).status_code == 404
+        response = client.post("/mcp/", json={})
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Not Found"}
 
 
 def test_cli_mode_without_the_binary_disables_generation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -271,3 +278,32 @@ def test_mcp_mount_is_live_through_the_app_in_cli_mode(monkeypatch: pytest.Monke
         response = client.post("/mcp/", json=body, headers=headers)
     assert response.status_code == 200, response.text
     assert response.json()["result"]["isError"] is True  # sem o X-Ask-Token: sessão desconhecida
+
+
+def test_agent_events_closes_without_blocking_while_a_node_is_still_running() -> None:
+    """Guarda contra a regressão do deadlock: ao fechar o stream (cliente desconectou) com um
+    nó síncrono ainda rodando, o aclose() não pode ficar esperando o nó terminar."""
+    release = threading.Event()
+
+    def slow_node(state: dict) -> dict:
+        get_stream_writer()({"event": "tool_call", "data": {"name": "x"}})
+        release.wait(timeout=5)  # simula o CLI ainda rodando
+        return {}
+
+    builder = StateGraph(dict)
+    builder.add_node("slow", slow_node)
+    builder.add_edge(START, "slow")
+    builder.add_edge("slow", END)
+    graph = builder.compile()
+
+    async def main() -> bool:
+        gen = agent_events(graph, {})
+        first = await anext(gen)
+        assert first.startswith("event: tool_call")
+        try:
+            await asyncio.wait_for(gen.aclose(), timeout=1)  # TimeoutError se bloquear
+            return release.is_set()
+        finally:
+            release.set()  # libera a thread do nó (o shutdown do loop espera por ela)
+
+    assert anyio.run(main) is False  # fechou com o nó ainda preso
