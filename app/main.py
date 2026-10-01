@@ -1,7 +1,9 @@
-"""API HTTP: POST /ask (resposta com citações), POST /search (só a busca) e GET /health."""
+"""API HTTP: POST /ask (resposta com citações), POST /ask/agent (o mesmo, com um agente e SSE),
+POST /search (só a busca) e GET /health."""
 
+import json
 import logging
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -9,12 +11,15 @@ from typing import Annotated
 
 import truststore
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from langchain_core.documents import Document
 from langgraph.graph.state import CompiledStateGraph
 from pydantic import BaseModel, StringConstraints
 
 from app.config import Settings
 from app.db import create_pool
+from app.rag.agent import ClaudeAgentLLM, build_agent_graph, initial_state
+from app.rag.agent_tools import PgAgentStore
 from app.rag.citations import format_timestamp, youtube_url
 from app.rag.embed import build_embeddings
 from app.rag.generate import GenerationUnavailable, build_claude_generator
@@ -52,6 +57,7 @@ class AppDeps:
     retriever: Retriever
     ask_graph: CompiledStateGraph | None  # None quando não há ANTHROPIC_API_KEY
     check_db: Callable[[], bool]
+    agent_graph: CompiledStateGraph | None = None  # None quando não há ANTHROPIC_API_KEY
 
 
 def build_deps(settings: Settings) -> tuple[AppDeps, Callable[[], None]]:
@@ -60,16 +66,18 @@ def build_deps(settings: Settings) -> tuple[AppDeps, Callable[[], None]]:
     pool = create_pool(settings.database_url)
     embeddings = build_embeddings(settings.embedding_model, settings.embedding_batch_size)
     retriever = PgVectorRetriever(pool=pool, embeddings=embeddings, k=settings.top_k)
-    graph = None
+    graph = agent_graph = None
     if settings.anthropic_api_key is None:
-        log.warning("ANTHROPIC_API_KEY ausente: /ask vai responder 503; /search funciona.")
+        log.warning("ANTHROPIC_API_KEY ausente: /ask e /ask/agent respondem 503; /search funciona.")
     else:
-        generator = build_claude_generator(
-            api_key=settings.anthropic_api_key.get_secret_value(),
-            model=settings.anthropic_model,
-            effort=settings.anthropic_effort,
-        )
-        graph = build_graph(retriever, generator)
+        claude = {
+            "api_key": settings.anthropic_api_key.get_secret_value(),
+            "model": settings.anthropic_model,
+            "effort": settings.anthropic_effort,
+        }
+        graph = build_graph(retriever, build_claude_generator(**claude))
+        store = PgAgentStore(pool=pool, embeddings=embeddings)
+        agent_graph = build_agent_graph(ClaudeAgentLLM(**claude), store, settings.agent_max_turns)
 
     def check_db() -> bool:
         try:
@@ -79,7 +87,8 @@ def build_deps(settings: Settings) -> tuple[AppDeps, Callable[[], None]]:
         except Exception:  # qualquer falha de conexão conta como indisponível
             return False
 
-    return AppDeps(retriever=retriever, ask_graph=graph, check_db=check_db), pool.close
+    deps = AppDeps(retriever=retriever, ask_graph=graph, check_db=check_db, agent_graph=agent_graph)
+    return deps, pool.close
 
 
 def _to_hit(document: Document) -> SearchHit:
@@ -95,6 +104,34 @@ def _to_hit(document: Document) -> SearchHit:
         score=meta["score"],
         text=document.page_content,
     )
+
+
+def _sse(event: str, data: object) -> str:
+    """Um evento no formato Server-Sent Events: nome + uma linha de JSON + linha em branco."""
+    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+
+def agent_events(graph: CompiledStateGraph, question: str) -> Iterator[str]:
+    """Roda o agente e emite o progresso (`tool_call`, `tool_result`) e, no fim, `answer`.
+
+    Quando o stream começa, o status HTTP já foi 200, então uma falha no meio do caminho
+    vira o evento `error` em vez de um 503.
+    """
+    final = None
+    try:
+        for mode, chunk in graph.stream(initial_state(question), stream_mode=["custom", "values"]):
+            if mode == "custom":
+                yield _sse(chunk["event"], chunk["data"])
+            else:
+                final = chunk  # o modo "values" traz o estado completo depois de cada nó
+    except GenerationUnavailable:
+        yield _sse("error", {"detail": "Não foi possível gerar a resposta agora."})
+        return
+    except Exception:  # banco fora, bug: o cliente precisa saber que o stream acabou mal
+        log.exception("Falha no /ask/agent")
+        yield _sse("error", {"detail": "Erro interno ao responder."})
+        return
+    yield _sse("answer", final["response"].model_dump(mode="json"))
 
 
 def create_app(deps: AppDeps | None = None) -> FastAPI:
@@ -127,6 +164,20 @@ def create_app(deps: AppDeps | None = None) -> FastAPI:
                 status_code=503,
                 detail="Não foi possível gerar a resposta agora. Tente de novo em instantes.",
             ) from exc
+
+    @app.post("/ask/agent")
+    def ask_agent_endpoint(body: QuestionRequest, request: Request) -> StreamingResponse:
+        current: AppDeps = request.app.state.deps
+        if current.agent_graph is None:
+            raise HTTPException(
+                status_code=503,
+                detail="A geração de respostas não está configurada (falta ANTHROPIC_API_KEY).",
+            )
+        return StreamingResponse(
+            agent_events(current.agent_graph, body.question),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @app.post("/search", response_model=SearchResponse)
     def search_endpoint(body: QuestionRequest, request: Request) -> SearchResponse:
