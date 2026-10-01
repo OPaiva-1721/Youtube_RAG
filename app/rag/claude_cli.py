@@ -5,7 +5,9 @@
   texto multilinha (ou com `%`) como argumento quebra o parsing do cmd.exe;
 - cwd = diretório temporário vazio: no diretório do projeto, o CLI leria o CLAUDE.md e as configs;
 - ambiente filtrado: sem ANTHROPIC_*, o CLI não troca a assinatura por cobrança por token;
-- no timeout, a árvore inteira morre: no Windows, matar o .cmd deixaria o Node vivo.
+- no timeout, a árvore inteira morre: no Windows, matar o .cmd deixaria o Node vivo;
+- os argumentos JSON são seguros no cmd.exe: o schema escapa &|<>^%! como \\uXXXX e a config
+  do MCP vai por arquivo (também tira o token da linha de comando do processo).
 """
 
 import json
@@ -23,7 +25,15 @@ _popen = subprocess.Popen
 _run = subprocess.run
 
 _KEEP = frozenset({"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CONFIG_DIR", "CLAUDE_CONFIG_DIR"})
+_REAP_TIMEOUT_S = 5  # espera máxima para recolher o processo morto depois do timeout
 _EXCERPT = 500  # caracteres do stderr/result que entram na mensagem de erro
+# O cmd.exe interpreta estes caracteres mesmo entre aspas; a escape unicode é o mesmo JSON.
+_CMD_UNSAFE = str.maketrans({c: f"\\u{ord(c):04x}" for c in "&|<>^%!"})
+
+
+def _argv_json(value: Any) -> str:
+    """JSON seguro para o argv do claude.cmd: o cmd.exe interpretaria &|<>^%!."""
+    return json.dumps(value).translate(_CMD_UNSAFE)
 
 
 class ClaudeCliError(Exception):
@@ -36,7 +46,7 @@ class McpServer:
 
     name: str
     url: str
-    headers: dict[str, str] = field(default_factory=dict)
+    headers: dict[str, str] = field(default_factory=dict, repr=False)  # tem o token
 
 
 class CliRunner(Protocol):
@@ -104,24 +114,24 @@ class ClaudeCli:
     timeout_s: float = 180.0
 
     def build_command(
-        self, system_prompt_file: Path, json_schema: dict[str, Any], mcp: McpServer | None
+        self, workdir: Path, json_schema: dict[str, Any], mcp: McpServer | None
     ) -> list[str]:
+        """Monta o comando. Só referencia arquivos de `workdir` (quem os grava é o `run`)."""
         command = [
             self.executable,
             "-p",
             "--output-format", "json",  # envelope com is_error e structured_output
-            "--system-prompt-file", str(system_prompt_file),
+            "--system-prompt-file", str(workdir / "system.txt"),
             "--setting-sources", "",  # ignora as settings do usuário e do projeto
             "--no-session-persistence",
             "--tools", "",  # nenhuma ferramenta embutida (Bash, Read, ...)
-            "--json-schema", json.dumps(json_schema),
+            "--json-schema", _argv_json(json_schema),
         ]  # fmt: skip
         if self.model:
             command += ["--model", self.model]
         if mcp is not None:
-            server = {"type": "http", "url": mcp.url, "headers": mcp.headers}
             command += [
-                "--mcp-config", json.dumps({"mcpServers": {mcp.name: server}}),
+                "--mcp-config", str(workdir / "mcp.json"),  # arquivo: o token não vai no argv
                 "--strict-mcp-config",  # ignora os servidores MCP configurados na máquina
                 "--allowedTools", f"mcp__{mcp.name}__*",  # libera as nossas sem pedir permissão
             ]  # fmt: skip
@@ -138,9 +148,13 @@ class ClaudeCli:
         """Roda o CLI e devolve o objeto validado pelo `--json-schema`."""
         # ignore_cleanup_errors: no Windows, um processo recém-morto ainda pode segurar a pasta.
         with tempfile.TemporaryDirectory(prefix="claude-cli-", ignore_cleanup_errors=True) as cwd:
-            system_file = Path(cwd, "system.txt")
-            system_file.write_text(system_prompt, encoding="utf-8")
-            command = self.build_command(system_file, json_schema, mcp)
+            workdir = Path(cwd)
+            (workdir / "system.txt").write_text(system_prompt, encoding="utf-8")
+            if mcp is not None:
+                server = {"type": "http", "url": mcp.url, "headers": mcp.headers}
+                config = json.dumps({"mcpServers": {mcp.name: server}})
+                (workdir / "mcp.json").write_text(config, encoding="utf-8")
+            command = self.build_command(workdir, json_schema, mcp)
             try:
                 process = _popen(
                     command,
@@ -158,7 +172,13 @@ class ClaudeCli:
             try:
                 stdout, stderr = process.communicate(prompt, timeout=self.timeout_s)
             except subprocess.TimeoutExpired as exc:
-                _kill_tree(process)
-                process.communicate()  # recolhe o processo morto
+                try:
+                    _kill_tree(process)
+                except OSError:
+                    process.kill()  # sem taskkill, ao menos o wrapper morre
+                try:
+                    process.communicate(timeout=_REAP_TIMEOUT_S)  # recolhe sem travar de novo
+                except subprocess.TimeoutExpired:
+                    pass  # um neto preso segurando os pipes: desistimos de recolher
                 raise ClaudeCliError(f"o CLI passou do timeout de {self.timeout_s:.0f} s") from exc
         return parse_envelope(process.returncode, stdout, stderr)

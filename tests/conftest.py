@@ -50,3 +50,5 @@ def _no_real_claude_cli(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
         )
 
     monkeypatch.setattr("app.rag.claude_cli._popen", refuse)
+    # Um taskkill de verdade poderia matar um PID alheio.
+    monkeypatch.setattr("app.rag.claude_cli._run", refuse)

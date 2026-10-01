@@ -55,6 +55,10 @@ def spawn(monkeypatch: pytest.MonkeyPatch) -> Any:
             seen.update(kwargs, command=command)
             # O diretório temporário some depois do run: o system prompt é lido aqui.
             seen["system_prompt"] = Path(flag(command, "--system-prompt-file")).read_text("utf-8")
+            if "--mcp-config" in command:
+                seen["mcp_config"] = json.loads(
+                    Path(flag(command, "--mcp-config")).read_text("utf-8")
+                )
             return process
 
         monkeypatch.setattr(claude_cli, "_popen", popen)
@@ -84,6 +88,16 @@ def test_command_isolates_the_cli_and_sends_the_prompt_by_stdin(spawn: Any) -> N
     assert seen["system_prompt"] == "Regra 1\nRegra 2 100%"
     assert process.inputs == ["Pergunta: x"]
     assert Path(seen["cwd"]) != Path.cwd()
+    assert not Path(seen["cwd"]).exists()  # o diretório temporário é removido
+
+
+def test_schema_is_escaped_for_cmd_exe(spawn: Any) -> None:
+    schema = {"type": "object", "description": "a & b 100% <x> | ^!"}
+    seen = spawn(FakeProcess(stdout=envelope()))
+    ClaudeCli("claude").run("x", system_prompt="s", json_schema=schema)
+    raw = flag(seen["command"], "--json-schema")
+    assert json.loads(raw) == schema
+    assert not any(char in raw for char in "&%<>|^!")
 
 
 def test_model_is_passed_only_when_set(spawn: Any) -> None:
@@ -97,7 +111,7 @@ def test_mcp_server_is_the_only_one_and_its_tools_are_allowed(spawn: Any) -> Non
     mcp = McpServer(name="rag", url="http://127.0.0.1:8000/mcp/", headers={"X-Ask-Token": "tok"})
     ClaudeCli("claude").run("x", system_prompt="s", json_schema=SCHEMA, mcp=mcp)
     command = seen["command"]
-    assert json.loads(flag(command, "--mcp-config")) == {
+    assert seen["mcp_config"] == {
         "mcpServers": {
             "rag": {
                 "type": "http",
@@ -106,6 +120,7 @@ def test_mcp_server_is_the_only_one_and_its_tools_are_allowed(spawn: Any) -> Non
             }
         }
     }
+    assert not any("tok" in part for part in command)  # o token não vai no argv
     assert "--strict-mcp-config" in command
     assert flag(command, "--allowedTools") == "mcp__rag__*"
 
@@ -161,6 +176,21 @@ def test_bad_envelopes_raise(returncode: int, stdout: str) -> None:
         parse_envelope(returncode, stdout, "stderr")
 
 
+def test_is_error_message_has_the_cli_result() -> None:
+    with pytest.raises(ClaudeCliError, match="Not logged in"):
+        parse_envelope(0, envelope(is_error=True, result="Not logged in"), "")
+
+
+def test_long_stderr_is_truncated_in_the_error() -> None:
+    with pytest.raises(ClaudeCliError) as info:
+        parse_envelope(1, "isto não é JSON", "e" * 10_000)
+    assert len(str(info.value)) < 1_500
+
+
+def test_mcp_headers_are_not_in_the_repr() -> None:
+    assert "tok" not in repr(McpServer("rag", "http://x", {"X-Ask-Token": "tok"}))
+
+
 def test_timeout_kills_the_process_tree(spawn: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     killed: list[int] = []
     monkeypatch.setattr(claude_cli, "_kill_tree", lambda process: killed.append(process.pid))
@@ -192,3 +222,26 @@ def test_missing_executable_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(claude_cli, "_popen", popen)
     with pytest.raises(ClaudeCliError, match="não foi possível iniciar"):
         ClaudeCli("nao-existe").run("x", system_prompt="s", json_schema=SCHEMA)
+
+
+def test_timeout_does_not_hang_when_the_reap_hangs_too(
+    spawn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(claude_cli, "_kill_tree", lambda process: None)
+    spawn(FakeProcess(hang=True))  # também trava no communicate(timeout=...) de recolher
+    with pytest.raises(ClaudeCliError, match="timeout"):
+        ClaudeCli("claude", timeout_s=1).run("x", system_prompt="s", json_schema=SCHEMA)
+
+
+def test_timeout_falls_back_to_kill_when_taskkill_fails(
+    spawn: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(process: Any) -> None:
+        raise FileNotFoundError("taskkill")
+
+    monkeypatch.setattr(claude_cli, "_kill_tree", broken)
+    process = FakeProcess(hang=True)
+    spawn(process)
+    with pytest.raises(ClaudeCliError, match="timeout"):
+        ClaudeCli("claude", timeout_s=1).run("x", system_prompt="s", json_schema=SCHEMA)
+    assert process.killed
