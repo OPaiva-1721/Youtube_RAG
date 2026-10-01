@@ -42,17 +42,17 @@ Referência de origem: o `_ClaudeCli` de outro projeto do autor (prompt por stdi
 Comando base:
 
 ```
-claude -p --output-format json --system-prompt <prompt> --setting-sources "" --no-session-persistence
-       [--model <CLAUDE_MODEL>] [--json-schema <schema>]
+claude -p --output-format json --system-prompt-file <cwd>/system.txt --setting-sources ""
+       --no-session-persistence --tools "" --json-schema <schema> [--model <CLAUDE_MODEL>]
 ```
 
-- **Sem ferramentas** (`/ask`): `--tools ""`.
-- **Com MCP** (agente): `--tools ""` (nenhuma ferramenta embutida), `--mcp-config <json>`, `--strict-mcp-config`, `--allowedTools "mcp__rag__*"`.
-- **Prompt por stdin:** no Windows o `claude` é um `.cmd`, e um prompt multilinha como argumento quebra o parsing do `cmd.exe`.
+- `--tools ""` sempre: nenhuma ferramenta embutida (Bash, Read...).
+- **Com MCP** (agente): mais `--mcp-config <json>`, `--strict-mcp-config` e `--allowedTools "mcp__rag__*"`.
+- **Prompt por stdin e system prompt por arquivo:** no Windows o `claude` é um `.cmd`, e um texto multilinha (ou com `%`) como argumento quebra o parsing do `cmd.exe`. O system prompt vai em `system.txt` dentro do `cwd` temporário (`--system-prompt-file`, que não aparece no `--help` mas funciona; ver V5).
 - **`cwd` = diretório temporário vazio:** no diretório do projeto, o CLI leria o `CLAUDE.md` e as configs locais, contaminando a saída.
 - **Ambiente filtrado:** remove toda variável que começa com `ANTHROPIC_` ou `CLAUDE_CODE_USE_`, e `CLAUDE_CODE_SKIP_*_AUTH`. Preserva `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_CONFIG_DIR` e `CLAUDE_CONFIG_DIR`. Motivo: a `ANTHROPIC_API_KEY` do `.env` faria o CLI trocar a assinatura por cobrança por token.
 - **Timeout:** `CLAUDE_TIMEOUT`. No Windows, `proc.kill()` só mata o wrapper `.cmd` e o Node continua vivo; por isso `taskkill /T /F /PID <pid>`. Em outros sistemas, `proc.kill()`.
-- **Envelope:** `--output-format json` devolve `{"result": ..., "is_error": ..., ...}`. Erro se `is_error`, returncode ≠ 0 ou stdout não for JSON. Com `--json-schema`, o objeto validado vem no campo indicado pela validação V3 (ver abaixo).
+- **Envelope:** `--output-format json` devolve `{"result": ..., "is_error": ..., ...}`. Erro se `is_error`, returncode ≠ 0 ou stdout não for JSON. Com `--json-schema`, o objeto validado vem em `structured_output` (V5).
 - **Erros** viram `GenerationUnavailable` (a exceção que os endpoints já tratam). O log inclui o stderr, cortado em 500 caracteres.
 
 ### Servidor MCP e sessões
@@ -97,16 +97,16 @@ START → run_cli ──covered e citação válida──→ format_answer → E
 - O modo `cli` exige **um único processo** do uvicorn: as sessões vivem em memória.
 - Só local. Não usar em deploy público.
 
-## Validação V3 (antes do código)
+## Validação V5 (feita em 01/10/2026, antes do código)
 
-Spike manual, registrado em `docs/validacoes.md`, para as suposições que dependem do CLI:
+Spike com um protótipo (servidor MCP lowlevel do SDK `mcp` 2.2.0 montado num FastAPI + CLI 2.1.263 como subprocesso), registrado em `docs/validacoes.md`. As quatro suposições se confirmaram:
 
 1. `claude -p` como subprocesso, com o ambiente filtrado e `--setting-sources ""`, autentica pela assinatura.
 2. Com `--json-schema`, em que campo do envelope vem o objeto validado (`structured_output` ou `result`).
 3. MCP HTTP com `headers` no `--mcp-config` + `--strict-mcp-config` + `--tools ""` + `--allowedTools "mcp__rag__*"` chama as ferramentas no `-p` sem pedir permissão.
 4. `--json-schema` funciona junto com ferramentas MCP na mesma execução.
 
-Se 3 falhar: token na URL (`/mcp/{token}`) em vez do header. Se 4 falhar: `submit_answer` como ferramenta MCP terminal e `--output-format json` sem schema.
+Resultados: (1) sim; (2) `structured_output` (o `result` traz o mesmo JSON como texto); (3) sim, o header chega ao handler e não há pedido de permissão; (4) sim. Extra: mesmo sem o filtro de ambiente e com uma `ANTHROPIC_API_KEY` falsa, o CLI usou a assinatura; o filtro fica por precaução (uma chave real aprovada na config do CLI pode se comportar diferente). `--system-prompt-file` aceitou texto multilinha com `%`.
 
 ## Testes
 
