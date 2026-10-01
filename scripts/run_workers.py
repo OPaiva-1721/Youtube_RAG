@@ -1,4 +1,4 @@
-"""Sobe os 4 workers do Celery (um por etapa) e os encerra juntos no Ctrl+C.
+"""Sobe os 5 workers do Celery (um por etapa) e os encerra juntos no Ctrl+C.
 
 Uso: uv run python -m scripts.run_workers   (com o Redis e o Postgres no ar)
 
@@ -22,7 +22,9 @@ from app.worker.celery_app import QUEUES, celery_app
 
 log = logging.getLogger("scripts.run_workers")
 
-SHUTDOWN_WAIT_S = 120  # a tarefa mais longa (embeddings de um vídeo) leva menos de 1 min
+# Etapas curtas; a do Whisper pode levar bem mais e, se não sair em 120 s, é morta (a etapa
+# recomeça do zero ao reenviar o canal).
+SHUTDOWN_WAIT_S = 120
 
 
 def node_name(queue: str) -> str:

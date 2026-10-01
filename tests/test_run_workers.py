@@ -44,7 +44,7 @@ def test_worker_command_runs_one_solo_worker_for_the_queue() -> None:
 
 
 def test_there_is_one_worker_per_queue() -> None:
-    assert run_workers.QUEUES == QUEUES == ("list", "transcribe", "chunk", "embed")
+    assert run_workers.QUEUES == QUEUES == ("list", "transcribe", "whisper", "chunk", "embed")
 
 
 def test_shutdown_is_clean_when_the_workers_exit_in_time() -> None:

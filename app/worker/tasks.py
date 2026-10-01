@@ -9,7 +9,7 @@ import logging
 import random
 import time
 from collections.abc import Callable
-from typing import Any
+from typing import Any, NoReturn
 
 import psycopg
 from celery import Task
@@ -18,13 +18,15 @@ from langchain_core.embeddings import Embeddings
 from app.db import connect
 from app.ingest.jobs import get_job, set_job_status
 from app.ingest.pipeline import mark_failed
-from app.ingest.stages import chunk_stage, embed_stage, list_stage, transcribe_stage
-from app.ingest.transcript import (
-    FallbackTranscriptProvider,
-    TranscriptProvider,
-    YouTubeBlocked,
-    YouTubeCaptionsProvider,
+from app.ingest.stages import (
+    chunk_stage,
+    embed_stage,
+    list_stage,
+    transcribe_stage,
+    whisper_stage,
 )
+from app.ingest.transcript import TranscriptProvider, YouTubeBlocked, YouTubeCaptionsProvider
+from app.ingest.whisper import build_whisper_provider
 from app.ingest.youtube import (
     GoogleYouTubeApi,
     TransientYouTubeError,
@@ -46,7 +48,18 @@ def open_conn() -> psycopg.Connection:
 
 
 def get_provider() -> TranscriptProvider:
-    return FallbackTranscriptProvider([YouTubeCaptionsProvider()])
+    return YouTubeCaptionsProvider()  # o Whisper tem tarefa e fila próprias (whisper_video)
+
+
+_whisper: TranscriptProvider | None = None
+
+
+def get_whisper() -> TranscriptProvider:
+    """Um WhisperProvider por processo: o modelo (~500 MB) carrega na primeira transcrição."""
+    global _whisper
+    if _whisper is None:
+        _whisper = build_whisper_provider(settings)
+    return _whisper
 
 
 _embeddings: Embeddings | None = None
@@ -90,6 +103,14 @@ def blocked_countdown(retries: int, rng: Callable[[], float] = random.random) ->
     com variação de ±20% (para os vídeos não voltarem todos juntos) e nunca acima do teto."""
     base = min(300 * 2**retries, MAX_COUNTDOWN_S)
     return min(base * (0.8 + 0.4 * rng()), MAX_COUNTDOWN_S)
+
+
+def _retry_when_blocked(self: Task, video_id: str, exc: YouTubeBlocked) -> NoReturn:
+    """Bloqueio do YouTube (legenda ou áudio): espera longa com jitter, em vez do backoff curto.
+    NoReturn porque `self.retry` sempre levanta (Retry, ou a exceção se esgotou as tentativas)."""
+    countdown = blocked_countdown(self.request.retries)
+    log.warning("%s: o YouTube bloqueou; nova tentativa em %.0f s", video_id, countdown)
+    raise self.retry(exc=exc, countdown=countdown) from exc
 
 
 class VideoTask(Task):
@@ -159,11 +180,25 @@ def list_channel(self: Task, job_id: str) -> None:
 def transcribe_video(self: Task, video_id: str) -> None:
     try:
         with open_conn() as conn:
-            proceed = transcribe_stage(conn, get_provider(), video_id) == "chunk"
+            step = transcribe_stage(
+                conn, get_provider(), video_id, whisper=settings.whisper_enabled
+            )
     except YouTubeBlocked as exc:
-        countdown = blocked_countdown(self.request.retries)
-        log.warning("%s: o YouTube bloqueou; nova tentativa em %.0f s", video_id, countdown)
-        raise self.retry(exc=exc, countdown=countdown) from exc
+        _retry_when_blocked(self, video_id, exc)
+    if step == "chunk":
+        chunk_video.delay(video_id)
+    elif step == "whisper":
+        whisper_video.delay(video_id)
+
+
+# Sem rate_limit: a fila whisper já anda devagar (um vídeo por vez, minutos cada).
+@celery_app.task(name="whisper_video", bind=True, base=VideoTask, **RETRY)
+def whisper_video(self: Task, video_id: str) -> None:
+    try:
+        with open_conn() as conn:
+            proceed = whisper_stage(conn, get_whisper(), video_id, settings.whisper_max_duration_s)
+    except YouTubeBlocked as exc:
+        _retry_when_blocked(self, video_id, exc)
     if proceed:
         chunk_video.delay(video_id)
 
