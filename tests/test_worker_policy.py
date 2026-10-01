@@ -66,17 +66,22 @@ class FakeConn:
         return None
 
 
-def test_exhausted_retries_mark_the_video_failed(monkeypatch: pytest.MonkeyPatch) -> None:
-    failures: list[tuple[str, str]] = []
+@pytest.mark.parametrize(("args", "kwargs"), [(["v1"], {}), ([], {"video_id": "v1"})])
+def test_exhausted_retries_mark_the_video_failed(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], kwargs: dict[str, str]
+) -> None:
+    failures: list[tuple[str, str, bool]] = []
     monkeypatch.setattr(tasks, "open_conn", lambda: FakeConn())
     # mark_failed, e não fail_video: a área de apoio (a legenda baixada) fica para o retry_failed.
     monkeypatch.setattr(
         tasks,
         "mark_failed",
-        lambda conn, video_id, reason, **kwargs: failures.append((video_id, reason)),
+        lambda conn, video_id, reason, *, only_pending=False: failures.append(
+            (video_id, reason, only_pending)
+        ),
     )
-    tasks.VideoTask().on_failure(ValueError("boom"), "id", ["v1"], {}, None)
-    assert failures == [("v1", "ValueError: boom")]
+    tasks.VideoTask().on_failure(ValueError("boom"), "id", args, kwargs, None)
+    assert failures == [("v1", "ValueError: boom", True)]
 
 
 def test_failing_to_record_the_failure_does_not_raise(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -87,7 +92,10 @@ def test_failing_to_record_the_failure_does_not_raise(monkeypatch: pytest.Monkey
     tasks.VideoTask().on_failure(ValueError("boom"), "id", ["v1"], {}, None)  # só loga
 
 
-def test_a_failed_listing_task_marks_the_job_failed(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(("args", "kwargs"), [(["job-1"], {}), ([], {"job_id": "job-1"})])
+def test_a_failed_listing_task_marks_the_job_failed(
+    monkeypatch: pytest.MonkeyPatch, args: list[str], kwargs: dict[str, str]
+) -> None:
     statuses: list[tuple[str, str, str]] = []
     monkeypatch.setattr(tasks, "open_conn", lambda: FakeConn())
     monkeypatch.setattr(
@@ -95,5 +103,5 @@ def test_a_failed_listing_task_marks_the_job_failed(monkeypatch: pytest.MonkeyPa
         "set_job_status",
         lambda conn, job_id, status, error=None: statuses.append((job_id, status, error)),
     )
-    tasks.JobTask().on_failure(RuntimeError("banco fora"), "id", ["job-1"], {}, None)
+    tasks.JobTask().on_failure(RuntimeError("banco fora"), "id", args, kwargs, None)
     assert statuses == [("job-1", "failed", "RuntimeError: banco fora")]

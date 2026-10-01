@@ -6,7 +6,7 @@ import pytest
 from langchain_core.embeddings import DeterministicFakeEmbedding, Embeddings
 
 from app.ingest.chunking import ChunkingParams, chunk_segments
-from app.ingest.pipeline import IngestSummary, ingest, save_chunks, upsert_videos
+from app.ingest.pipeline import IngestSummary, ingest, mark_failed, save_chunks, upsert_videos
 from app.ingest.transcript import Segment, Transcript, TranscriptUnavailable, YouTubeBlocked
 from app.ingest.youtube import VideoMeta
 
@@ -222,3 +222,19 @@ def test_saving_chunks_removes_the_work_row_in_the_same_transaction(
     save_chunks(db, "a", chunks, vectors, "auto")
     assert scalar(db, "SELECT count(*) FROM video_work") == 0
     assert statuses(db) == {"a": "done"}
+
+
+@pytest.mark.parametrize(("only_pending", "expected"), [(False, "failed"), (True, "done")])
+def test_mark_failed_only_pending_never_demotes_a_finished_video(
+    db: psycopg.Connection, only_pending: bool, expected: str
+) -> None:
+    upsert_videos(db, [meta("a", 1)], "UCtest")
+    db.execute("UPDATE videos SET status = 'done'")
+    mark_failed(db, "a", "motivo", only_pending=only_pending)
+    assert statuses(db) == {"a": expected}
+
+
+def test_mark_failed_only_pending_fails_a_pending_video(db: psycopg.Connection) -> None:
+    upsert_videos(db, [meta("a", 1)], "UCtest")
+    mark_failed(db, "a", "motivo", only_pending=True)
+    assert db.execute("SELECT status, error FROM videos").fetchone() == ("failed", "motivo")

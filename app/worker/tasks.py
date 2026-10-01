@@ -101,10 +101,11 @@ class VideoTask(Task):
     fica só para as falhas permanentes (sem legenda, legenda vazia), tratadas nas etapas."""
 
     def on_failure(self, exc: Exception, task_id: str, args: Any, kwargs: Any, einfo: Any) -> None:
-        video_id = args[0]
+        video_id = args[0] if args else kwargs.get("video_id")
         try:
             with open_conn() as conn:
-                mark_failed(conn, video_id, f"{type(exc).__name__}: {exc}")
+                reason = f"{type(exc).__name__}: {exc}"
+                mark_failed(conn, video_id, reason, only_pending=True)
         except Exception:
             # Banco fora: o vídeo continua `pending` e é retomado ao reenviar o canal.
             log.exception("%s: não foi possível gravar a falha", video_id)
@@ -114,7 +115,7 @@ class JobTask(Task):
     """Esgotadas as tentativas de listar, o job vira `failed`."""
 
     def on_failure(self, exc: Exception, task_id: str, args: Any, kwargs: Any, einfo: Any) -> None:
-        job_id = args[0]
+        job_id = args[0] if args else kwargs.get("job_id")
         try:
             with open_conn() as conn:
                 set_job_status(conn, job_id, "failed", f"{type(exc).__name__}: {exc}")

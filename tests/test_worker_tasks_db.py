@@ -193,6 +193,16 @@ def test_exhausted_embedding_retries_keep_the_transcript_for_retry_failed(
     assert world.provider.calls == ["a"]
 
 
+def test_a_late_failure_does_not_demote_a_done_video(db: psycopg.Connection, world: World) -> None:
+    # Uma cópia atrasada da mensagem esgota os retries depois que outra já concluiu o vídeo.
+    world.lister = FakeLister([meta("a", 1)])
+    world.provider = FakeProvider({"a": speech()})
+    start_job(db)
+    tasks.VideoTask().on_failure(RuntimeError("tarde demais"), "id", ["a"], {}, None)
+    assert statuses(db) == {"a": "done"}
+    assert db.execute("SELECT error FROM videos").fetchone() == (None,)
+
+
 def test_duplicate_message_is_a_noop(db: psycopg.Connection, world: World) -> None:
     world.lister = FakeLister([meta("a", 1)])
     world.provider = FakeProvider({"a": speech()})

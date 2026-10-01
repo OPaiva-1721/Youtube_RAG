@@ -90,11 +90,15 @@ def save_chunks(
         )
 
 
-def mark_failed(conn: psycopg.Connection, video_id: str, reason: str) -> None:
-    conn.execute(
-        "UPDATE videos SET status = 'failed', error = %s, updated_at = now() WHERE id = %s",
-        (reason, video_id),
-    )
+def mark_failed(
+    conn: psycopg.Connection, video_id: str, reason: str, *, only_pending: bool = False
+) -> None:
+    """Marca o vídeo como `failed`. Com `only_pending`, só rebaixa um vídeo ainda `pending`:
+    na fila (Fase 2), uma falha atrasada de uma mensagem repetida não pode desfazer um `done`."""
+    sql = "UPDATE videos SET status = 'failed', error = %s, updated_at = now() WHERE id = %s"
+    if only_pending:
+        sql += " AND status = 'pending'"
+    conn.execute(sql, (reason, video_id))
 
 
 def ingest(
