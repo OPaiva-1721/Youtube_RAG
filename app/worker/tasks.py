@@ -17,13 +17,8 @@ from langchain_core.embeddings import Embeddings
 
 from app.db import connect
 from app.ingest.jobs import get_job, set_job_status
-from app.ingest.stages import (
-    chunk_stage,
-    embed_stage,
-    fail_video,
-    list_stage,
-    transcribe_stage,
-)
+from app.ingest.pipeline import mark_failed
+from app.ingest.stages import chunk_stage, embed_stage, list_stage, transcribe_stage
 from app.ingest.transcript import (
     FallbackTranscriptProvider,
     TranscriptProvider,
@@ -99,13 +94,17 @@ def blocked_countdown(retries: int, rng: Callable[[], float] = random.random) ->
 
 
 class VideoTask(Task):
-    """Esgotadas as tentativas, o vídeo vira `failed` (o job continua com os outros)."""
+    """Esgotadas as tentativas, o vídeo vira `failed` (o job continua com os outros).
+
+    Usa mark_failed, e não fail_video: a área de apoio (video_work) fica intacta, para que o
+    retry_failed reaproveite a legenda já baixada em vez de pedir de novo ao YouTube. A limpeza
+    fica só para as falhas permanentes (sem legenda, legenda vazia), tratadas nas etapas."""
 
     def on_failure(self, exc: Exception, task_id: str, args: Any, kwargs: Any, einfo: Any) -> None:
         video_id = args[0]
         try:
             with open_conn() as conn:
-                fail_video(conn, video_id, f"{type(exc).__name__}: {exc}")
+                mark_failed(conn, video_id, f"{type(exc).__name__}: {exc}")
         except Exception:
             # Banco fora: o vídeo continua `pending` e é retomado ao reenviar o canal.
             log.exception("%s: não foi possível gravar a falha", video_id)

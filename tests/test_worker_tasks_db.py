@@ -176,6 +176,23 @@ def test_embedding_retry_does_not_download_the_transcript_again(
     assert world.provider.calls == ["a"]  # a legenda foi baixada UMA vez só
 
 
+def test_exhausted_embedding_retries_keep_the_transcript_for_retry_failed(
+    db: psycopg.Connection, world: World
+) -> None:
+    world.embeddings = FlakyEmbeddings(size=1024, failures_left=100)  # nunca funciona
+    world.lister = FakeLister([meta("a", 1)])
+    world.provider = FakeProvider({"a": speech()})
+    start_job(db)
+    assert statuses(db) == {"a": "failed"}
+    # A legenda baixada continua na área de apoio...
+    assert db.execute("SELECT segments IS NOT NULL FROM video_work").fetchall() == [(True,)]
+    # ...e o retry_failed a reaproveita, sem baixar de novo.
+    world.embeddings = DeterministicFakeEmbedding(size=1024)
+    start_job(db, retry_failed=True)
+    assert statuses(db) == {"a": "done"}
+    assert world.provider.calls == ["a"]
+
+
 def test_duplicate_message_is_a_noop(db: psycopg.Connection, world: World) -> None:
     world.lister = FakeLister([meta("a", 1)])
     world.provider = FakeProvider({"a": speech()})

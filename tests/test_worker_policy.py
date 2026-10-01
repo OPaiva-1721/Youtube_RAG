@@ -69,8 +69,11 @@ class FakeConn:
 def test_exhausted_retries_mark_the_video_failed(monkeypatch: pytest.MonkeyPatch) -> None:
     failures: list[tuple[str, str]] = []
     monkeypatch.setattr(tasks, "open_conn", lambda: FakeConn())
+    # mark_failed, e não fail_video: a área de apoio (a legenda baixada) fica para o retry_failed.
     monkeypatch.setattr(
-        tasks, "fail_video", lambda conn, video_id, reason: failures.append((video_id, reason))
+        tasks,
+        "mark_failed",
+        lambda conn, video_id, reason, **kwargs: failures.append((video_id, reason)),
     )
     tasks.VideoTask().on_failure(ValueError("boom"), "id", ["v1"], {}, None)
     assert failures == [("v1", "ValueError: boom")]
