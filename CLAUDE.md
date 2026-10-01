@@ -29,7 +29,7 @@ Projeto de portfólio: um sistema de RAG que responde perguntas sobre os vídeos
 | Orquestração da consulta | LangGraph |
 | Interfaces de RAG | `langchain-core` (`Document`, `BaseRetriever`, `Embeddings`) |
 | Listagem de vídeos | YouTube Data API v3 (`google-api-python-client`) |
-| Transcrição | `youtube-transcript-api` (legendas) → fallback Whisper (`faster-whisper` ou API) |
+| Transcrição | `youtube-transcript-api` (legendas) → fallback `faster-whisper` local (CPU, `small`/`int8`), áudio baixado com `yt-dlp` (Fase 2C, fila `whisper` própria) |
 | Fila (Fase 2) | Redis + Celery (Fase 2A: workers --pool=solo no Windows) |
 | Infra | Docker Compose (Postgres na porta 5433 e Redis na 6380 do host; a app e os workers rodam local via uv) |
 
@@ -54,12 +54,13 @@ RAG/                          # raiz do repositório
 │   ├── ingest/
 │   │   ├── youtube.py        # listar últimos N vídeos + metadados
 │   │   ├── transcript.py     # TranscriptProvider (legenda → fallback Whisper)
+│   │   ├── whisper.py        # WhisperProvider: yt-dlp (áudio) + faster-whisper
 │   │   ├── chunking.py       # agrupar segmentos em chunks
 │   │   ├── pipeline.py       # loop por vídeo + transação
 │   │   ├── channels.py       # URL do canal → ID, resolução pela API
 │   │   ├── jobs.py           # SQL dos jobs e progresso calculado
 │   │   ├── events.py         # progresso do job como eventos SSE (polling)
-│   │   ├── stages.py         # as 4 etapas (listar, transcrever, chunkar, embedar)
+│   │   ├── stages.py         # as etapas (listar, transcrever, whisper, chunkar, embedar)
 │   │   └── service.py        # serviço de jobs usado pela API
 │   ├── worker/
 │   │   ├── celery_app.py     # app do Celery, filas, configuração
@@ -131,7 +132,7 @@ CREATE INDEX ON chunks USING gin (tsv);
 
 ### Transcrição (`ingest/transcript.py`)
 - Interface `TranscriptProvider` com o método `fetch(video_id) -> list[Segment]`.
-- Implementações: `YouTubeCaptionsProvider` (preferir legenda manual em pt; senão, a automática em pt) e `WhisperProvider`.
+- Implementações: `YouTubeCaptionsProvider` (preferir legenda manual em pt; senão, a automática em pt; sem legenda utilizável levanta `NoCaptions`) e `WhisperProvider` (`app/ingest/whisper.py`).
 - Um provider composto tenta as implementações em ordem (fallback).
 - `Segment = {start: float, end: float, text: str}`, em segundos.
 - As legendas automáticas erram números, tickers e siglas (ex.: "ita quatro" em vez de ITSA4). Na Fase 1, só registre os casos; a normalização fica para depois.
@@ -177,7 +178,7 @@ Agrupe os segmentos (2–5 s cada) em chunks, **preservando os timestamps**:
 ### Fase 2 — Backend de verdade
 - [x] 2A: `POST /channels {url, max_videos}` cria um job; Redis + Celery com um worker por etapa (listar, transcrever, chunkar, embedar), retry e backoff ([spec](docs/specs/2026-10-01-fase-2a-jobs-design.md))
 - [x] 2B: progresso de jobs em tempo real via SSE, `GET /jobs/{id}/events` (`142/300 vídeos processados`) ([spec](docs/specs/2026-10-01-fase-2b-sse-design.md))
-- [ ] 2C: fallback real para Whisper
+- [x] 2C: fallback real para Whisper (`faster-whisper` local + `yt-dlp`, fila `whisper` própria) ([spec](docs/specs/2026-10-01-fase-2c-whisper-design.md))
 
 ### Fase 3 — Qualidade medida
 - `eval/dataset.jsonl` com 50–100 perguntas: `{question, video_id, timestamp_s}`.

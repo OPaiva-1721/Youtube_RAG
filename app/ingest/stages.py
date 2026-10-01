@@ -13,7 +13,7 @@ cada mensagem "pelo menos uma vez", então uma mensagem repetida não pode refaz
 import logging
 from collections.abc import Callable
 from dataclasses import asdict
-from typing import Any
+from typing import Any, Literal
 
 import psycopg
 from langchain_core.embeddings import Embeddings
@@ -23,10 +23,19 @@ from psycopg.types.json import Jsonb
 from app.ingest.chunking import Chunk, ChunkingParams, chunk_segments
 from app.ingest.jobs import JobRow, link_videos, set_job_status
 from app.ingest.pipeline import mark_failed, save_chunks, select_to_process, upsert_videos
-from app.ingest.transcript import Segment, TranscriptProvider, TranscriptUnavailable
+from app.ingest.transcript import (
+    NoCaptions,
+    Segment,
+    Transcript,
+    TranscriptProvider,
+    TranscriptUnavailable,
+)
 from app.ingest.youtube import VideoLister
 
 log = logging.getLogger(__name__)
+
+# O próximo passo depois da legenda: cortar em chunks ou, sem legenda, transcrever o áudio.
+NextStep = Literal["chunk", "whisper"]
 
 
 def video_status(conn: psycopg.Connection, video_id: str) -> str | None:
@@ -67,20 +76,7 @@ def list_stage(conn: psycopg.Connection, lister: VideoLister, job: JobRow) -> li
     return todo
 
 
-def transcribe_stage(conn: psycopg.Connection, provider: TranscriptProvider, video_id: str) -> bool:
-    if video_status(conn, video_id) != "pending":
-        return False
-    work = _work(conn, video_id)
-    if work is not None and work["segments"] is not None:
-        return True  # retomada: a legenda já foi baixada
-    try:
-        transcript = provider.fetch(video_id)
-    except TranscriptUnavailable as exc:
-        # Falha permanente (sem legenda, vídeo indisponível): sem retry. O bloqueio do YouTube
-        # (YouTubeBlocked) não é capturado aqui de propósito: a tarefa tenta de novo mais tarde.
-        fail_video(conn, video_id, str(exc))
-        log.warning("%s: falhou: %s", video_id, exc)
-        return False
+def _save_segments(conn: psycopg.Connection, video_id: str, transcript: Transcript) -> None:
     segments = [asdict(segment) for segment in transcript.segments]
     conn.execute(
         "INSERT INTO video_work (video_id, transcript_source, segments) VALUES (%s, %s, %s)"
@@ -89,6 +85,67 @@ def transcribe_stage(conn: psycopg.Connection, provider: TranscriptProvider, vid
         "     segments = EXCLUDED.segments, chunks = NULL",
         (video_id, transcript.source, Jsonb(segments)),
     )
+
+
+def transcribe_stage(
+    conn: psycopg.Connection, provider: TranscriptProvider, video_id: str, *, whisper: bool = False
+) -> NextStep | None:
+    """Baixa a legenda. Devolve o próximo passo: `"chunk"`, `"whisper"` (sem legenda e o Whisper
+    está ligado: o vídeo continua `pending`) ou `None` (nada a fazer ou o vídeo falhou)."""
+    if video_status(conn, video_id) != "pending":
+        return None
+    work = _work(conn, video_id)
+    if work is not None and work["segments"] is not None:
+        return "chunk"  # retomada: a legenda (ou a transcrição) já foi obtida
+    try:
+        transcript = provider.fetch(video_id)
+    except NoCaptions as exc:
+        # Só "não há legenda utilizável" vai para o Whisper. Vídeo indisponível ou com restrição
+        # cai no except de baixo: o yt-dlp falharia igual.
+        if whisper:
+            log.info("%s: %s; vai para o Whisper", video_id, exc)
+            return "whisper"
+        fail_video(conn, video_id, str(exc))
+        log.warning("%s: falhou: %s", video_id, exc)
+        return None
+    except TranscriptUnavailable as exc:
+        # Falha permanente (vídeo indisponível...): sem retry. O bloqueio do YouTube
+        # (YouTubeBlocked) não é capturado aqui de propósito: a tarefa tenta de novo mais tarde.
+        fail_video(conn, video_id, str(exc))
+        log.warning("%s: falhou: %s", video_id, exc)
+        return None
+    _save_segments(conn, video_id, transcript)
+    return "chunk"
+
+
+def whisper_stage(
+    conn: psycopg.Connection, provider: TranscriptProvider, video_id: str, max_duration_s: float
+) -> bool:
+    """Transcreve o áudio do vídeo sem legenda. Devolve se `chunk` deve ser enfileirado."""
+    if video_status(conn, video_id) != "pending":
+        return False
+    work = _work(conn, video_id)
+    if work is not None and work["segments"] is not None:
+        return True  # retomada: já foi transcrito
+    # O limite vem antes do download: um vídeo de horas prenderia o worker da fila whisper.
+    # Duração desconhecida (NULL) é aceita.
+    row = conn.execute("SELECT duration_s FROM videos WHERE id = %s", (video_id,)).fetchone()
+    duration = row[0] if row else None
+    if duration is not None and duration > max_duration_s:
+        reason = (
+            f"vídeo longo demais para o Whisper ({duration // 60:.0f} min; "
+            f"o limite é {max_duration_s // 60:.0f} min)"
+        )
+        fail_video(conn, video_id, reason)
+        log.warning("%s: falhou: %s", video_id, reason)
+        return False
+    try:
+        transcript = provider.fetch(video_id)
+    except TranscriptUnavailable as exc:  # YouTubeBlocked não é capturado: a tarefa tenta depois
+        fail_video(conn, video_id, str(exc))
+        log.warning("%s: falhou: %s", video_id, exc)
+        return False
+    _save_segments(conn, video_id, transcript)
     return True
 
 

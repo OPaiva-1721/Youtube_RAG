@@ -5,7 +5,8 @@ Decisões (spec 2026-10-01, validação V6):
 - `acks_late`: a mensagem só é confirmada depois que a tarefa termina;
 - `visibility_timeout` explícito: numa queda brusca do worker, o Redis só reentrega a mensagem
   depois desse prazo. Tarefas agendadas para o futuro (retry com espera) também ficam
-  "não confirmadas" até a hora de rodar, então nenhuma espera pode passar do prazo;
+  "não confirmadas" até a hora de rodar, então nenhuma espera pode passar do prazo. O prazo é
+  de 4 h (Fase 2C) porque a transcrição do Whisper roda por dezenas de minutos;
 - sem result backend: o estado de tudo vive no Postgres.
 """
 
@@ -18,8 +19,11 @@ from kombu import Queue
 
 from app.config import Settings
 
-QUEUES = ("list", "transcribe", "chunk", "embed")
-VISIBILITY_TIMEOUT_S = 3600
+QUEUES = ("list", "transcribe", "whisper", "chunk", "embed")
+# 4 h: a tarefa do Whisper pode levar dezenas de minutos EM EXECUÇÃO, e o Redis conta a tarefa
+# em execução como "não confirmada" (acks_late) até o fim. Custo: depois de uma queda brusca do
+# worker, a reentrega só vem depois de 4 h (reenviar o canal resolve na hora).
+VISIBILITY_TIMEOUT_S = 14400
 MAX_COUNTDOWN_S = 1200  # 20 min: a maior espera de um retry, abaixo do visibility_timeout
 
 settings = Settings()
@@ -31,6 +35,7 @@ celery_app.conf.update(
     task_routes={
         "list_channel": {"queue": "list"},
         "transcribe_video": {"queue": "transcribe"},
+        "whisper_video": {"queue": "whisper"},  # fila própria: não trava as legendas
         "chunk_video": {"queue": "chunk"},
         "embed_video": {"queue": "embed"},
     },

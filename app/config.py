@@ -59,6 +59,14 @@ class Settings(BaseSettings):
     )
     jobs_sse_heartbeat_s: float = 15.0  # comentário keep-alive para proxies não derrubarem
 
+    # Fallback de transcrição (Fase 2C): faster-whisper local, em CPU. Ver
+    # docs/specs/2026-10-01-fase-2c-whisper-design.md.
+    whisper_enabled: bool = True
+    whisper_model: str = "small"
+    whisper_compute_type: str = "int8"
+    whisper_language: str = "pt"
+    whisper_max_duration_s: float = 5400.0  # 90 min; acima disso o vídeo falha, sem baixar áudio
+
     @field_validator("youtube_api_key", "anthropic_api_key", mode="before")
     @classmethod
     def _empty_key_is_missing(cls, value: object) -> object:

@@ -5,8 +5,10 @@ description = "RAG sobre os vídeos de um canal do YouTube que cita o vídeo e o
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "anthropic>=1.9.0",
+    "av<17",  # o faster-whisper 1.2 chama av.open(metadata_errors=...), ausente no av 19; o 16.1 funciona
     "celery[redis]>=5.6",
     "fastapi>=0.142.2",
+    "faster-whisper>=1.2.1",
     "google-api-python-client>=2.200.0",
     "langchain-core>=1.6.6",
     "langchain-huggingface>=1.2.2",
@@ -21,6 +23,7 @@ dependencies = [
     "truststore>=0.10.4",
     "uvicorn[standard]>=0.54.0",
     "youtube-transcript-api>=1.2.4",
+    "yt-dlp>=2026.8.19",
 ]
 
 [tool.uv]
@@ -39,11 +42,12 @@ select = ["E", "F", "I", "UP", "B"]
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-addopts = "-m 'not db and not slow and not cli'"
+addopts = "-m 'not db and not slow and not cli and not whisper'"
 markers = [
     "db: integração com o Postgres (precisa de `docker compose up -d --wait`)",
     "slow: baixa ou carrega o modelo de embeddings",
     "cli: usa o CLI `claude` de verdade e consome a assinatura (precisa do banco e do claude logado)",
+    "whisper: baixa o modelo do Whisper e transcreve áudio de verdade (lento; precisa de rede)",
 ]
 
 [dependency-groups]

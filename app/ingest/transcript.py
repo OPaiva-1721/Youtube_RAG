@@ -45,6 +45,12 @@ class TranscriptUnavailable(Exception):
     """O vídeo não tem transcrição utilizável; ele é marcado como `failed`."""
 
 
+class NoCaptions(TranscriptUnavailable):
+    """O vídeo existe, mas não tem legenda utilizável (sem faixa em português ou legendas
+    desativadas). É o único caso em que o Whisper pode ajudar: vídeo indisponível ou com
+    restrição de idade falharia igual no download do áudio."""
+
+
 class YouTubeBlocked(Exception):
     """O YouTube bloqueou as requisições; a ingestão inteira precisa parar."""
 
@@ -121,22 +127,18 @@ class YouTubeCaptionsProvider:
         try:
             chosen = pick_transcript(list(self._api.list(video_id)), self._languages)
             if chosen is None:
-                raise TranscriptUnavailable("sem legenda em português")
+                raise NoCaptions("sem legenda em português")
             fetched = chosen.fetch()
         except RequestBlocked as exc:  # IpBlocked é subclasse de RequestBlocked
             raise YouTubeBlocked(type(exc).__name__) from exc
         except CouldNotRetrieveTranscript as exc:
-            raise TranscriptUnavailable(_REASONS.get(type(exc), type(exc).__name__)) from exc
+            reason = _REASONS.get(type(exc), type(exc).__name__)
+            if isinstance(exc, (NoTranscriptFound, TranscriptsDisabled)):
+                raise NoCaptions(reason) from exc
+            raise TranscriptUnavailable(reason) from exc
 
         segments = normalize_segments((s.start, s.duration, s.text) for s in fetched.snippets)
         return Transcript(segments=segments, source="auto" if chosen.is_generated else "manual")
-
-
-class WhisperProvider:
-    """Lugar reservado para a Fase 2: transcrever o áudio quando não houver legenda."""
-
-    def fetch(self, video_id: str) -> Transcript:
-        raise TranscriptUnavailable("Whisper não implementado (Fase 2)")
 
 
 class FallbackTranscriptProvider:

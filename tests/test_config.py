@@ -84,3 +84,12 @@ def test_sse_defaults() -> None:
     assert settings.jobs_poll_interval_s == 1.0
     assert settings.jobs_sse_max_s == 3600.0
     assert settings.jobs_sse_heartbeat_s == 15.0
+
+
+def test_whisper_defaults() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.whisper_enabled is True
+    assert settings.whisper_model == "small"
+    assert settings.whisper_compute_type == "int8"
+    assert settings.whisper_language == "pt"
+    assert settings.whisper_max_duration_s == 5400.0

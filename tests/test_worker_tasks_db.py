@@ -9,7 +9,13 @@ from psycopg.types.json import Jsonb
 
 from app.db import connect
 from app.ingest.jobs import create_job, job_progress
-from app.ingest.transcript import Segment, Transcript, TranscriptUnavailable, YouTubeBlocked
+from app.ingest.transcript import (
+    NoCaptions,
+    Segment,
+    Transcript,
+    TranscriptUnavailable,
+    YouTubeBlocked,
+)
 from app.ingest.youtube import TransientYouTubeError, VideoMeta, YouTubeApiError
 from app.worker import tasks
 from app.worker.celery_app import celery_app
@@ -72,6 +78,7 @@ class FlakyEmbeddings(DeterministicFakeEmbedding):
 class World:
     lister: FakeLister = field(default_factory=lambda: FakeLister([]))
     provider: FakeProvider = field(default_factory=lambda: FakeProvider({}))
+    whisper: FakeProvider = field(default_factory=lambda: FakeProvider({}))
     embeddings: Embeddings = field(default_factory=lambda: DeterministicFakeEmbedding(size=1024))
 
 
@@ -86,6 +93,7 @@ def world(
     monkeypatch.setattr(tasks, "open_conn", lambda: connect(test_db_url))
     monkeypatch.setattr(tasks, "get_lister", lambda channel_id: w.lister)
     monkeypatch.setattr(tasks, "get_provider", lambda: w.provider)
+    monkeypatch.setattr(tasks, "get_whisper", lambda: w.whisper)
     monkeypatch.setattr(tasks, "get_embeddings", lambda: w.embeddings)
     before = celery_app.conf.task_always_eager
     celery_app.conf.task_always_eager = True
@@ -248,3 +256,63 @@ def test_retry_failed_reprocesses_failed_videos(db: psycopg.Connection, world: W
     job_id = start_job(db, retry_failed=True)
     assert statuses(db) == {"a": "done"}
     assert job_progress(db, job_id).status == "done"
+
+
+# --- whisper --------------------------------------------------------------------------------
+
+
+def test_a_video_without_captions_goes_through_whisper_and_is_ingested(
+    db: psycopg.Connection, world: World
+) -> None:
+    world.lister = FakeLister([meta("a", 2)])
+    world.provider = FakeProvider({"a": NoCaptions("sem legenda em português")})
+    world.whisper = FakeProvider({"a": Transcript(speech().segments, "whisper")})
+    start_job(db)
+    assert statuses(db) == {"a": "done"}
+    source = db.execute("SELECT transcript_source FROM videos WHERE id = 'a'").fetchone()
+    assert source == ("whisper",)
+    assert world.whisper.calls == ["a"]
+
+
+def test_a_long_video_fails_in_the_whisper_stage_without_transcribing(
+    db: psycopg.Connection, world: World
+) -> None:
+    world.lister = FakeLister([VideoMeta("a", "Vídeo a", datetime(2026, 9, 2, tzinfo=UTC), 6000)])
+    world.provider = FakeProvider({"a": NoCaptions("sem legenda em português")})
+    start_job(db)
+    assert statuses(db) == {"a": "failed"}
+    assert world.whisper.calls == []
+
+
+def test_whisper_disabled_fails_a_video_without_captions(
+    db: psycopg.Connection, world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tasks.settings, "whisper_enabled", False)
+    world.lister = FakeLister([meta("a", 2)])
+    world.provider = FakeProvider({"a": NoCaptions("sem legenda em português")})
+    start_job(db)
+    assert statuses(db) == {"a": "failed"}
+    assert world.whisper.calls == []
+
+
+def test_a_blocked_audio_download_is_retried_and_then_succeeds(
+    db: psycopg.Connection, world: World
+) -> None:
+    world.lister = FakeLister([meta("a", 2)])
+    world.provider = FakeProvider({"a": NoCaptions("sem legenda em português")})
+    outcomes = iter([YouTubeBlocked("yt-dlp"), Transcript(speech().segments, "whisper")])
+
+    class Flaky:
+        calls = 0
+
+        def fetch(self, video_id: str) -> Transcript:
+            Flaky.calls += 1
+            outcome = next(outcomes)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    world.whisper = Flaky()  # type: ignore[assignment]
+    start_job(db)
+    assert statuses(db) == {"a": "done"}
+    assert Flaky.calls == 2

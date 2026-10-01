@@ -1,14 +1,20 @@
 from dataclasses import dataclass, field
 
 import pytest
-from youtube_transcript_api import IpBlocked, RequestBlocked, TranscriptsDisabled
+from youtube_transcript_api import (
+    IpBlocked,
+    NoTranscriptFound,
+    RequestBlocked,
+    TranscriptsDisabled,
+    VideoUnavailable,
+)
 
 from app.ingest.transcript import (
     FallbackTranscriptProvider,
+    NoCaptions,
     Segment,
     Transcript,
     TranscriptUnavailable,
-    WhisperProvider,
     YouTubeBlocked,
     YouTubeCaptionsProvider,
     normalize_segments,
@@ -163,13 +169,39 @@ def test_fallback_uses_the_next_provider() -> None:
 
 def test_fallback_joins_reasons_when_all_fail() -> None:
     provider = FallbackTranscriptProvider(
-        [_Unavailable("sem legenda em português"), WhisperProvider()]
+        [_Unavailable("sem legenda em português"), _Unavailable("não foi possível baixar o áudio")]
     )
     with pytest.raises(TranscriptUnavailable) as info:
         provider.fetch("vid")
-    assert str(info.value) == "sem legenda em português; Whisper não implementado (Fase 2)"
+    assert str(info.value) == "sem legenda em português; não foi possível baixar o áudio"
 
 
 def test_fallback_does_not_hide_blocking() -> None:
     with pytest.raises(YouTubeBlocked):
-        FallbackTranscriptProvider([_Blocked(), WhisperProvider()]).fetch("vid")
+        FallbackTranscriptProvider([_Blocked(), _Unavailable("x")]).fetch("vid")
+
+
+# --- NoCaptions: só "sem legenda" deixa o Whisper entrar ---
+
+
+def test_no_portuguese_track_is_no_captions() -> None:
+    provider = YouTubeCaptionsProvider(api=FakeApi([FakeTrack("en", is_generated=False)]))
+    with pytest.raises(NoCaptions):
+        provider.fetch("vid")
+
+
+@pytest.mark.parametrize(
+    "error",
+    [TranscriptsDisabled("vid"), NoTranscriptFound("vid", ["pt"], [])],  # type: ignore[arg-type]
+)
+def test_disabled_or_missing_captions_is_no_captions(error: Exception) -> None:
+    provider = YouTubeCaptionsProvider(api=FakeApi(error=error))
+    with pytest.raises(NoCaptions):
+        provider.fetch("vid")
+
+
+def test_unavailable_video_is_not_no_captions() -> None:
+    provider = YouTubeCaptionsProvider(api=FakeApi(error=VideoUnavailable("vid")))
+    with pytest.raises(TranscriptUnavailable) as info:
+        provider.fetch("vid")
+    assert not isinstance(info.value, NoCaptions)

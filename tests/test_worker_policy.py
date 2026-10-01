@@ -7,11 +7,12 @@ from app.worker.celery_app import MAX_COUNTDOWN_S, QUEUES, VISIBILITY_TIMEOUT_S,
 
 
 def test_each_stage_has_its_own_queue() -> None:
-    assert QUEUES == ("list", "transcribe", "chunk", "embed")
+    assert QUEUES == ("list", "transcribe", "whisper", "chunk", "embed")
     routes = celery_app.conf.task_routes
     assert routes == {
         "list_channel": {"queue": "list"},
         "transcribe_video": {"queue": "transcribe"},
+        "whisper_video": {"queue": "whisper"},
         "chunk_video": {"queue": "chunk"},
         "embed_video": {"queue": "embed"},
     }
@@ -23,7 +24,17 @@ def test_delivery_settings_follow_the_spec() -> None:
     assert conf.task_acks_late is True
     assert conf.worker_prefetch_multiplier == 1
     assert conf.task_ignore_result is True
-    assert conf.broker_transport_options["visibility_timeout"] == VISIBILITY_TIMEOUT_S == 3600
+    assert conf.broker_transport_options["visibility_timeout"] == VISIBILITY_TIMEOUT_S == 14400
+
+
+def test_whisper_video_goes_to_its_own_queue() -> None:
+    assert celery_app.conf.task_routes["whisper_video"] == {"queue": "whisper"}
+
+
+def test_whisper_video_has_the_video_retry_policy() -> None:
+    task = celery_app.tasks["whisper_video"]
+    assert task.max_retries == 5
+    assert task.acks_late is True
 
 
 def test_waits_never_exceed_the_visibility_timeout() -> None:
