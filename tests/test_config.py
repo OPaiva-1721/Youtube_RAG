@@ -77,3 +77,10 @@ def test_queue_defaults() -> None:
     settings = Settings(_env_file=None)
     assert settings.redis_url == "redis://localhost:6380/0"
     assert settings.transcribe_rate_limit == "20/m"
+
+
+def test_sse_defaults() -> None:
+    settings = Settings(_env_file=None)
+    assert settings.jobs_poll_interval_s == 1.0
+    assert settings.jobs_sse_max_s == 3600.0
+    assert settings.jobs_sse_heartbeat_s == 15.0

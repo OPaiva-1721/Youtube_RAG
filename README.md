@@ -173,6 +173,14 @@ curl localhost:8000/jobs/<job_id>
 - Os workers rodam com `--pool=solo` (o Celery não suporta o pool padrão no Windows). O Ctrl+C no `run_workers` encerra com limpeza: cada worker termina a tarefa em andamento. Uma queda brusca de um worker só devolve a tarefa à fila depois de 1 h; para recuperar na hora, reenvie o canal.
 - O `POST /channels` gasta cota da YouTube Data API e não tem autenticação: use só localmente.
 
+Para acompanhar sem ficar consultando, `GET /jobs/<job_id>/events` transmite o progresso por SSE:
+
+```bash
+curl -N localhost:8000/jobs/<job_id>/events
+```
+
+Eventos: `progress` (`status`, `total`, `done`, `failed`, `pending`, `error`; só quando algo muda), `end` (status final, `done` ou `failed`; o servidor fecha), `timeout` (passou de `JOBS_SSE_MAX_S`, 1 h; reconecte) e `error`. Há um comentário `: keep-alive` a cada 15 s. É stateless: reconectar manda o estado atual. O servidor lê o Postgres por polling (`JOBS_POLL_INTERVAL_S`, 1 s), então os workers não mudam.
+
 ### Redes com inspeção de TLS
 
 Em redes corporativas que inspecionam TLS, defina `UV_SYSTEM_CERTS=true` antes de usar o uv. O código já usa os certificados do sistema operacional (`truststore`). Se o download do modelo falhar por certificado, rode com `HF_HUB_DISABLE_XET=1`.
@@ -196,7 +204,7 @@ uv run ruff check . && uv run ruff format --check .
 
 ## Roadmap
 
-- **Fase 2, backend de verdade:** 2A (jobs e fila com Celery + Redis: `POST /channels`, `GET /jobs/{id}`) implementada; 2B (status em tempo real via SSE) e 2C (Whisper de verdade) pendentes.
+- **Fase 2, backend de verdade:** 2A (jobs e fila com Celery + Redis: `POST /channels`, `GET /jobs/{id}`) implementada; 2B (progresso por SSE) implementada; 2C (Whisper de verdade) pendente.
 - **Fase 3, qualidade medida:**
   - dataset de avaliação, com hit@k (tolerância de ±30 s) e MRR;
   - busca híbrida com RRF e reranker;

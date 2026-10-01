@@ -2,16 +2,16 @@
 POST /search (só a busca) e GET /health.
 No modo LLM_PROVIDER=cli, monta também o /mcp/ (ferramentas do agente para o CLI)."""
 
-import json
 import logging
 import shutil
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
+import anyio.to_thread
 import truststore
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -23,6 +23,8 @@ from starlette.types import Receive, Scope, Send
 from app.config import Settings
 from app.db import create_pool
 from app.ingest.channels import ChannelNotFound, InvalidChannelUrl
+from app.ingest.events import SseConfig, job_events
+from app.ingest.jobs import JobProgress
 from app.ingest.service import JobsService, JobsUnavailable, PgJobsService
 from app.ingest.youtube import GoogleYouTubeApi
 from app.rag.agent import ClaudeAgentLLM, build_agent_graph, initial_state
@@ -35,6 +37,7 @@ from app.rag.generate import GenerationUnavailable, build_claude_generator, buil
 from app.rag.graph import AskResponse, Retriever, ask, build_graph
 from app.rag.mcp_server import AgentSessions, McpHttp, build_mcp_http
 from app.rag.retrieve import PgVectorRetriever
+from app.sse import sse
 from app.worker.tasks import list_channel
 
 log = logging.getLogger(__name__)
@@ -107,6 +110,7 @@ class AppDeps:
     agent_input: Callable[[str], Any] = initial_state  # estado inicial do grafo do agente
     mcp_http: McpHttp | None = None  # só no modo cli
     jobs: JobsService | None = None  # POST /channels e GET /jobs/{id}
+    jobs_sse: SseConfig = field(default_factory=SseConfig)  # polling/timeout/keep-alive do SSE
 
 
 @dataclass
@@ -200,6 +204,11 @@ def build_deps(settings: Settings) -> tuple[AppDeps, Callable[[], None]]:
         agent_input=generation.agent_input,
         mcp_http=generation.mcp_http,
         jobs=jobs,
+        jobs_sse=SseConfig(
+            interval_s=settings.jobs_poll_interval_s,
+            max_s=settings.jobs_sse_max_s,
+            heartbeat_s=settings.jobs_sse_heartbeat_s,
+        ),
     )
     return deps, pool.close
 
@@ -219,11 +228,6 @@ def _to_hit(document: Document) -> SearchHit:
     )
 
 
-def _sse(event: str, data: object) -> str:
-    """Um evento no formato Server-Sent Events: nome + uma linha de JSON + linha em branco."""
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
-
-
 async def agent_events(graph: CompiledStateGraph, state: dict[str, Any]) -> AsyncIterator[str]:
     """Roda o agente e emite o progresso (`tool_call`, `tool_result`) e, no fim, `answer`.
 
@@ -237,17 +241,17 @@ async def agent_events(graph: CompiledStateGraph, state: dict[str, Any]) -> Asyn
     try:
         async for mode, chunk in graph.astream(state, stream_mode=["custom", "values"]):
             if mode == "custom":
-                yield _sse(chunk["event"], chunk["data"])
+                yield sse(chunk["event"], chunk["data"])
             else:
                 final = chunk  # o modo "values" traz o estado completo depois de cada nó
     except GenerationUnavailable:
-        yield _sse("error", {"detail": "Não foi possível gerar a resposta agora."})
+        yield sse("error", {"detail": "Não foi possível gerar a resposta agora."})
         return
     except Exception:  # banco fora, bug: o cliente precisa saber que o stream acabou mal
         log.exception("Falha no /ask/agent")
-        yield _sse("error", {"detail": "Erro interno ao responder."})
+        yield sse("error", {"detail": "Erro interno ao responder."})
         return
-    yield _sse("answer", final["response"].model_dump(mode="json"))
+    yield sse("answer", final["response"].model_dump(mode="json"))
 
 
 @asynccontextmanager
@@ -355,6 +359,32 @@ def create_app(deps: AppDeps | None = None) -> FastAPI:
             pending=progress.pending,
             error=progress.error,
             created_at=progress.created_at,
+        )
+
+    @app.get("/jobs/{job_id}/events")
+    async def job_progress_events(job_id: UUID, request: Request) -> StreamingResponse:
+        current: AppDeps = request.app.state.deps
+        jobs = current.jobs
+        if jobs is None:
+            raise HTTPException(status_code=503, detail="O serviço de jobs não está configurado.")
+
+        async def read() -> JobProgress | None:
+            # JobsService.get é síncrono (psycopg): roda em thread para não travar o event loop
+            return await anyio.to_thread.run_sync(jobs.get, job_id)
+
+        # A 1ª leitura é antes do stream: depois que ele abre o status HTTP já foi 200.
+        try:
+            first = await read()
+        except Exception as exc:
+            log.exception("Falha ao ler o job %s", job_id)
+            raise HTTPException(status_code=503, detail="Banco de dados indisponível.") from exc
+        if first is None:
+            raise HTTPException(status_code=404, detail="Job não encontrado.")
+        return StreamingResponse(
+            job_events(first, read, request.is_disconnected, current.jobs_sse),
+            media_type="text/event-stream",
+            # X-Accel-Buffering: nginx e similares não seguram o stream em buffer
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
     @app.get("/health")
