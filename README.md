@@ -150,6 +150,28 @@ No `.env`, defina `LLM_PROVIDER=cli` (a `ANTHROPIC_API_KEY` não é usada nesse 
 - Se o cliente desconectar no meio do `/ask/agent`, o CLI que já está rodando vai até o fim (ou até `CLAUDE_TIMEOUT`) e ainda consome a assinatura.
 - **É só para uso local.** Não use esse modo numa demo pública: os outros usuários estariam consumindo a sua assinatura pessoal.
 
+### Ingestão em fila (Fase 2A)
+
+Além do `scripts/ingest.py` (sequencial, um canal só), a API cria **jobs** de ingestão: o trabalho passa por quatro etapas (listar, transcrever, chunkar, embedar), cada uma com seu worker do Celery, com retry e backoff. Os detalhes estão na [spec](docs/specs/2026-10-01-fase-2a-jobs-design.md).
+
+```powershell
+docker compose up -d --wait                  # Postgres e Redis (porta 6380 do host)
+uv run python -m scripts.migrate             # uma vez, no banco que já existia (precisa da YOUTUBE_API_KEY)
+uv run python -m scripts.run_workers         # num terminal: sobe os 4 workers
+uv run uvicorn app.main:app --port 8000      # em outro terminal
+```
+
+```powershell
+curl -X POST localhost:8000/channels -H "Content-Type: application/json" `
+  -d '{\"url\": \"@investidorsardinha\", \"max_videos\": 20}'
+curl localhost:8000/jobs/<job_id>
+```
+
+- `POST /channels` aceita `@handle`, `youtube.com/@handle`, `youtube.com/channel/UC...` e o ID `UC...`, e responde 202 com o `job_id`. `GET /jobs/{id}` mostra `status` (`queued`, `listing`, `running`, `done` ou `failed`) e as contagens `total`, `done`, `failed` e `pending`.
+- Reenviar o mesmo canal não reprocessa o que já está `done`. Um vídeo que parou no meio é retomado da etapa em que estava, sem baixar a legenda de novo. `retry_failed: true` reprocessa também os que falharam.
+- Os workers rodam com `--pool=solo` (o Celery não suporta o pool padrão no Windows). O Ctrl+C no `run_workers` encerra com limpeza: cada worker termina a tarefa em andamento. Uma queda brusca de um worker só devolve a tarefa à fila depois de 1 h; para recuperar na hora, reenvie o canal.
+- O `POST /channels` gasta cota da YouTube Data API e não tem autenticação: use só localmente.
+
 ### Redes com inspeção de TLS
 
 Em redes corporativas que inspecionam TLS, defina `UV_SYSTEM_CERTS=true` antes de usar o uv. O código já usa os certificados do sistema operacional (`truststore`). Se o download do modelo falhar por certificado, rode com `HF_HUB_DISABLE_XET=1`.
@@ -173,7 +195,7 @@ uv run ruff check . && uv run ruff format --check .
 
 ## Roadmap
 
-- **Fase 2, backend de verdade:** `POST /channels`, fila com Redis + Celery, status via SSE e Whisper de verdade.
+- **Fase 2, backend de verdade:** 2A (jobs e fila com Celery + Redis: `POST /channels`, `GET /jobs/{id}`) implementada; 2B (status em tempo real via SSE) e 2C (Whisper de verdade) pendentes.
 - **Fase 3, qualidade medida:**
   - dataset de avaliação, com hit@k (tolerância de ±30 s) e MRR;
   - busca híbrida com RRF e reranker;
