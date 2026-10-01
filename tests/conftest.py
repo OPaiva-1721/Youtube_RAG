@@ -31,9 +31,14 @@ def test_db_url() -> str:
 
 @pytest.fixture
 def db(test_db_url: str) -> Iterator[psycopg.Connection]:
-    """Uma conexão por teste, com as tabelas vazias."""
+    """Uma conexão por teste, com as tabelas vazias e um canal padrão (`UCtest`) para os
+    testes que inserem vídeos direto no banco."""
     with connect(test_db_url) as conn:
-        conn.execute("TRUNCATE videos, chunks RESTART IDENTITY CASCADE")
+        conn.execute(
+            "TRUNCATE channels, videos, chunks, jobs, job_videos, video_work"
+            " RESTART IDENTITY CASCADE"
+        )
+        conn.execute("INSERT INTO channels (id, title) VALUES ('UCtest', 'Canal de teste')")
         yield conn
 
 
