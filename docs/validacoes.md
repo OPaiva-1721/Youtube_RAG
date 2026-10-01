@@ -14,6 +14,8 @@ Resultados das validações da seção 10 da [spec](specs/2026-09-30-fase-1-desi
 
 Feita em 30/09/2026: `ruff format --check .` e `ruff check .` limpos; `uv run pytest -v` → `96 passed, 23 deselected`; `uv run pytest -m db -v` → `21 passed, 98 deselected`; `uv run pytest -m slow -v` → `2 passed, 117 deselected`. 0 falhas em qualquer suíte.
 
+Modo cli (01/10/2026, branch `feat/claude-cli`): `ruff format --check .` e `ruff check .` limpos; `uv run pytest -q` → `181 passed, 29 deselected`; `uv run pytest -m db -q` → `25 passed`; `uv run pytest -m cli -v` (CLI `claude` 2.1.263 de verdade, assinatura) → `2 passed` em 19 s: o `/ask` respondeu com citação do chunk de teste e o `/ask/agent` chamou as ferramentas pelo `/mcp/` e respondeu `covered = true`.
+
 ## Verificações com dados reais
 
 - **Ingestão real (tarefa 9 e 15): pendente.** `YOUTUBE_API_KEY` ainda não está no `.env`. Assim que a chave existir, rodar `docker compose up -d --wait` e `uv run python -m scripts.ingest --max-videos 10` duas vezes (a segunda deve dar "0 concluídos ... já processados"), depois `--max-videos 20`, e registrar aqui a data, os status finais e o total de chunks.
