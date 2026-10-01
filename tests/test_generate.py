@@ -8,13 +8,16 @@ import pytest
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage
 
+from app.rag.claude_cli import ClaudeCliError, McpServer
 from app.rag.generate import (
     FALLBACK_BETA,
+    RESULT_SCHEMA,
     SYSTEM_PROMPT,
     ClaudeGenerator,
     GenerationResult,
     GenerationUnavailable,
     build_claude_generator,
+    build_cli_generator,
     build_messages,
     format_sources,
 )
@@ -175,3 +178,51 @@ def test_sdk_adapter_raises_when_there_is_no_text_block(monkeypatch: pytest.Monk
     generator = build_generator_with_fake_response(monkeypatch, fake_response(blocks=blocks))
     with pytest.raises(GenerationUnavailable):
         generator("pergunta", [DOC])
+
+
+class FakeCli:
+    def __init__(self, output: dict[str, Any] | None = None, error: Exception | None = None):
+        self.output, self.error = output, error
+        self.calls: list[dict[str, Any]] = []
+
+    def run(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str,
+        json_schema: dict[str, Any],
+        mcp: McpServer | None = None,
+    ) -> dict[str, Any]:
+        self.calls.append(
+            {
+                "prompt": prompt,
+                "system_prompt": system_prompt,
+                "json_schema": json_schema,
+                "mcp": mcp,
+            }
+        )
+        if self.error is not None:
+            raise self.error
+        return self.output
+
+
+def test_cli_generator_sends_the_rules_and_sources_and_parses_the_result() -> None:
+    cli = FakeCli({"covered": True, "answer": "Renda fixa [1]."})
+    result = build_cli_generator(cli)("O que é CDB?", [DOC])
+    assert result == GenerationResult(covered=True, answer="Renda fixa [1].")
+    call = cli.calls[0]
+    assert call["system_prompt"] == SYSTEM_PROMPT
+    assert call["prompt"].startswith("Pergunta: O que é CDB?")
+    assert '[1] "Vídeo A"' in call["prompt"]
+    assert call["json_schema"] == RESULT_SCHEMA
+    assert call["mcp"] is None
+
+
+def test_cli_failure_raises_unavailable() -> None:
+    with pytest.raises(GenerationUnavailable):
+        build_cli_generator(FakeCli(error=ClaudeCliError("deslogado")))("x", [DOC])
+
+
+def test_cli_output_outside_the_schema_raises_unavailable() -> None:
+    with pytest.raises(GenerationUnavailable):
+        build_cli_generator(FakeCli({"answer": "sem o covered"}))("x", [DOC])

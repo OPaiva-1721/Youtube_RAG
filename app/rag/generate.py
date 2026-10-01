@@ -11,6 +11,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 from pydantic import BaseModel, Field
 
 from app.rag.citations import format_timestamp
+from app.rag.claude_cli import ClaudeCliError, CliRunner
 
 log = logging.getLogger(__name__)
 
@@ -103,7 +104,7 @@ class ClaudeGenerator:
         return output["parsed"]
 
 
-_RESULT_SCHEMA = {
+RESULT_SCHEMA = {
     "type": "object",
     "properties": {"covered": {"type": "boolean"}, "answer": {"type": "string"}},
     "required": ["covered", "answer"],
@@ -128,7 +129,7 @@ class _SdkStructuredLLM:
             messages=[{"role": "user", "content": str(human.content)}],
             output_config={
                 "effort": self._effort,
-                "format": {"type": "json_schema", "schema": _RESULT_SCHEMA},
+                "format": {"type": "json_schema", "schema": RESULT_SCHEMA},
             },
             betas=[FALLBACK_BETA],
             extra_body={"fallbacks": "default"},
@@ -147,3 +148,32 @@ def build_claude_generator(
 ) -> ClaudeGenerator:
     llm = _SdkStructuredLLM(api_key=api_key, model=model, effort=effort, timeout_s=timeout_s)
     return ClaudeGenerator(llm)
+
+
+class _CliStructuredLLM:
+    """O mesmo formato {raw, parsed, parsing_error}, gerado pelo CLI `claude` (assinatura).
+    O `--json-schema` já faz o CLI validar a saída; o pydantic confere de novo do nosso lado."""
+
+    def __init__(self, cli: CliRunner) -> None:
+        self._cli = cli
+
+    def invoke(self, messages: list[BaseMessage]) -> dict[str, Any]:
+        system, human = messages
+        try:
+            output = self._cli.run(
+                str(human.content), system_prompt=str(system.content), json_schema=RESULT_SCHEMA
+            )
+        except ClaudeCliError as exc:
+            log.error("Falha no CLI claude: %s", exc)
+            raise GenerationUnavailable("falha no CLI claude") from exc
+        # O CLI não expõe o stop_reason da API; recusas por política chegam como is_error.
+        raw = AIMessage(content="", response_metadata={"stop_reason": "end_turn"})
+        try:
+            parsed = GenerationResult.model_validate(output)
+        except ValueError as exc:
+            return {"raw": raw, "parsed": None, "parsing_error": exc}
+        return {"raw": raw, "parsed": parsed, "parsing_error": None}
+
+
+def build_cli_generator(cli: CliRunner) -> ClaudeGenerator:
+    return ClaudeGenerator(_CliStructuredLLM(cli))
