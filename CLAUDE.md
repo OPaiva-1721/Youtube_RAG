@@ -149,7 +149,7 @@ Agrupe os segmentos (2–5 s cada) em chunks, **preservando os timestamps**:
 
 ## Roadmap
 
-### Fase 1 — MVP (implementada; verificação com dados reais pendente por falta das chaves de API)
+### Fase 1 — MVP (implementada e verificada com dados reais em 01/10/2026; ver [docs/validacoes.md](docs/validacoes.md))
 - [x] `docker-compose.yml` + `db/schema.sql` + `.env.example`
 - [x] `youtube.py`: listar os últimos N vídeos com filtro de Shorts
 - [x] `transcript.py`: provider de legendas (Whisper pode ficar como stub)
