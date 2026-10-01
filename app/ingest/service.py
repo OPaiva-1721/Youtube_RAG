@@ -57,6 +57,8 @@ class PgJobsService:
             channel = resolve_channel(self._api, ref)
         except YouTubeApiError as exc:
             raise JobsUnavailable(f"a YouTube Data API falhou: {exc}") from exc
+        except OSError as exc:  # timeout ou conexão recusada/derrubada (TimeoutError é OSError)
+            raise JobsUnavailable(f"não foi possível falar com o YouTube: {exc}") from exc
         with self._pool.connection() as conn:
             upsert_channel(conn, channel)
             job_id = create_job(conn, channel.id, max_videos, retry_failed)

@@ -86,6 +86,19 @@ def test_submit_turns_a_youtube_api_failure_into_unavailable(pool: ConnectionPoo
         PgJobsService(pool, api, lambda job_id: None).submit("@sardinha", 10, False)
 
 
+@pytest.mark.parametrize(
+    "error", [TimeoutError("timed out"), ConnectionResetError("conexão caiu"), OSError("rede")]
+)
+def test_submit_turns_a_network_failure_into_unavailable(
+    db: psycopg.Connection, pool: ConnectionPool, error: Exception
+) -> None:
+    with pytest.raises(JobsUnavailable, match="YouTube"):
+        PgJobsService(pool, FakeApi(error=error), lambda job_id: None).submit(
+            "@sardinha", 10, False
+        )
+    assert count(db, "jobs") == 0
+
+
 def test_a_dead_queue_fails_the_job_and_is_unavailable(
     db: psycopg.Connection, pool: ConnectionPool
 ) -> None:
