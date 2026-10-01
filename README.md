@@ -18,6 +18,10 @@ INGESTÃO: scripts/ingest.py (tudo à mão)
 CONSULTA: POST /ask (LangChain + LangGraph)
   pergunta → graph.py: retrieve → generate → format_answer → resposta + fontes
                           └──(nada relevante)──→ decline
+
+CONSULTA COM AGENTE: POST /ask/agent (LangGraph + SDK oficial, resposta em SSE)
+  pergunta → agent.py: agent ⇄ tools (search_transcripts, get_context, list_videos)
+                         └──submit_answer──→ format_answer → resposta + fontes
 ```
 
 - **Ingestão, escrita à mão.**
@@ -30,6 +34,10 @@ CONSULTA: POST /ask (LangChain + LangGraph)
   - Um grafo do LangGraph recupera os trechos e pede a resposta ao Claude, com as fontes numeradas.
   - Cada citação `[n]` vira `[Título do vídeo, mm:ss](link)`.
   - Se os trechos não cobrem a pergunta, a resposta é uma recusa fixa: nada de inventar.
+- **Consulta com agente (`/ask/agent`).**
+  - O Claude decide o que buscar: reformula a pergunta, faz uma busca para cada parte de uma comparação, filtra por data ou pede os trechos vizinhos. É o loop de ferramentas dos harnesses de agente (`tool_use` → `tool_result` → ...), explícito num grafo do LangGraph.
+  - Toda fonte vista ganha um número `[n]` global; a resposta final continua citada e convertida pelo backend, com a mesma recusa fixa.
+  - O progresso sai em tempo real por Server-Sent Events. O `/ask` fixo continua existindo para a Fase 3 comparar as duas estratégias.
 
 As decisões e seus motivos estão na [spec da Fase 1](docs/specs/2026-09-30-fase-1-design.md). Os resultados das validações estão em [docs/validacoes.md](docs/validacoes.md).
 
@@ -92,6 +100,25 @@ curl -X POST localhost:8000/search -H "Content-Type: application/json" \
   -d '{"question": "CDB"}'
 ```
 
+Com o agente, a resposta chega como Server-Sent Events (`-N` desliga o buffer do curl):
+
+```bash
+curl -N -X POST localhost:8000/ask/agent -H "Content-Type: application/json"   -d '{"question": "O que ele dizia sobre FIIs em 2023?"}'
+```
+
+```
+event: tool_call
+data: {"name": "search_transcripts", "input": {"query": "FIIs", "published_after": "2023-01-01", "published_before": "2023-12-31"}}
+
+event: tool_result
+data: {"name": "search_transcripts", "new_sources": 8, "error": false}
+
+event: answer
+data: {"answer": "...", "covered": true, "sources": [...], "disclaimer": "..."}
+```
+
+Se a API da Anthropic falhar no meio do caminho, o último evento é `error`. O agente faz no máximo `AGENT_MAX_TURNS` chamadas ao modelo (padrão 6).
+
 A documentação interativa fica em http://localhost:8000/docs. A resposta do `/ask` tem este formato:
 
 ```json
@@ -104,7 +131,7 @@ A documentação interativa fica em http://localhost:8000/docs. A resposta do `/
 }
 ```
 
-Sem a `ANTHROPIC_API_KEY`, o `/ask` responde 503 e o `/search` continua funcionando.
+Sem a `ANTHROPIC_API_KEY`, o `/ask` e o `/ask/agent` respondem 503 e o `/search` continua funcionando.
 
 ### Redes com inspeção de TLS
 

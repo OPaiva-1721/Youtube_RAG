@@ -45,7 +45,7 @@ RAG/                          # raiz do repositório
 │   └── create_test_db.sql    # banco vazio rag_test para os testes
 ├── docs/specs/               # designs aprovados
 ├── app/
-│   ├── main.py               # FastAPI: /ask, /search, /health
+│   ├── main.py               # FastAPI: /ask, /ask/agent, /search, /health
 │   ├── config.py
 │   ├── db.py                 # pool de conexões
 │   ├── ingest/
@@ -58,7 +58,9 @@ RAG/                          # raiz do repositório
 │       ├── retrieve.py       # BaseRetriever sobre o nosso SQL
 │       ├── generate.py
 │       ├── citations.py      # [n] → [Título, mm:ss](link)
-│       └── graph.py          # LangGraph do /ask
+│       ├── graph.py          # LangGraph do /ask
+│       ├── agent_tools.py    # ferramentas do agente + registro global de fontes
+│       └── agent.py          # LangGraph do /ask/agent (loop de tool_use, SSE)
 ├── scripts/
 │   ├── ingest.py             # Fase 1: pipeline sequencial, sem fila
 │   └── preview_chunks.py     # inspecionar os chunks de um vídeo
@@ -153,6 +155,7 @@ Agrupe os segmentos (2–5 s cada) em chunks, **preservando os timestamps**:
 - [x] `retrieve.py`: busca vetorial top-k + endpoint `POST /search` (sem LLM)
 - [x] `generate.py` + `graph.py` (LangGraph) + endpoint `POST /ask {question}` → resposta + fontes com link
 - [x] README com instruções para rodar
+- [x] Extra: `POST /ask/agent`, agente com ferramentas e SSE ([spec](docs/specs/2026-09-30-ask-agent-design.md))
 
 ### Fase 2 — Backend de verdade
 - Endpoint `POST /channels {url, max_videos}` que cria um job.
