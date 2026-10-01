@@ -24,7 +24,7 @@ Novas tabelas (em `db/schema.sql` e na migração):
 | `channels` | `id TEXT PK` (o `UC...`), `title TEXT NOT NULL`, `created_at` |
 | `jobs` | `id UUID PK`, `channel_id → channels`, `max_videos INT`, `retry_failed BOOL`, `status TEXT` (`queued`, `listing`, `listed`, `failed`), `error TEXT`, `created_at`, `updated_at` |
 | `job_videos` | `job_id → jobs`, `video_id → videos`, PK composta; `ON DELETE CASCADE` nos dois |
-| `video_work` | `video_id TEXT PK → videos ON DELETE CASCADE`, `segments JSONB`, `chunks JSONB` (ambos anuláveis) |
+| `video_work` | `video_id TEXT PK → videos ON DELETE CASCADE`, `transcript_source TEXT`, `segments JSONB`, `chunks JSONB` (todos anuláveis; a fonte da legenda precisa chegar até o `save_chunks`) |
 
 `videos` ganha `channel_id TEXT NOT NULL → channels`. O `CHECK` de `status` (`pending | done | failed`) não muda.
 

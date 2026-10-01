@@ -47,7 +47,7 @@ def insert(
     published: str = "2024-03-12T15:00:00Z",
 ) -> None:
     db.execute(
-        "INSERT INTO videos (id, title, published_at) VALUES (%s, %s, %s)"
+        "INSERT INTO videos (id, title, published_at, channel_id) VALUES (%s, %s, %s, 'UCtest')"
         " ON CONFLICT (id) DO NOTHING",
         (video_id, title, published),
     )

@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     agent_max_turns: int = 6  # rodadas do /ask/agent (chamadas ao modelo) antes da recusa;
     # no modo cli conta chamadas de ferramenta (o modelo é avisado para responder com o que tem)
 
+    # Fila da Fase 2 (Redis do docker compose, publicado na porta 6380 do host).
+    redis_url: str = "redis://localhost:6380/0"
+    transcribe_rate_limit: str = "20/m"  # tarefas por minuto, para o YouTube não bloquear
+
     @field_validator("youtube_api_key", "anthropic_api_key", mode="before")
     @classmethod
     def _empty_key_is_missing(cls, value: object) -> object:

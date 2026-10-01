@@ -13,6 +13,7 @@ from langchain_core.embeddings import Embeddings
 from app.cli import setup_cli
 from app.config import Settings
 from app.db import connect
+from app.ingest.channels import ChannelNotFound, ChannelRef, resolve_channel, upsert_channel
 from app.ingest.pipeline import ingest
 from app.ingest.transcript import (
     FallbackTranscriptProvider,
@@ -39,12 +40,7 @@ def main(argv: list[str] | None = None) -> int:
         log.error("Falta YOUTUBE_API_KEY no .env (o README explica como criar a chave).")
         return 2
 
-    lister = YouTubeLister(
-        GoogleYouTubeApi(settings.youtube_api_key.get_secret_value()),
-        settings.youtube_channel_id,
-        min_duration_s=settings.min_duration_s,
-        max_pages=settings.max_pages,
-    )
+    api = GoogleYouTubeApi(settings.youtube_api_key.get_secret_value())
     provider = FallbackTranscriptProvider([YouTubeCaptionsProvider(), WhisperProvider()])
 
     def load_embeddings() -> Embeddings:
@@ -52,16 +48,29 @@ def main(argv: list[str] | None = None) -> int:
         return build_embeddings(settings.embedding_model, settings.embedding_batch_size)
 
     try:
+        # O canal precisa existir em `channels` antes dos vídeos (chave estrangeira).
+        channel = resolve_channel(api, ChannelRef("id", settings.youtube_channel_id))
+        lister = YouTubeLister(
+            api,
+            channel.id,
+            min_duration_s=settings.min_duration_s,
+            max_pages=settings.max_pages,
+        )
         with connect(settings.database_url) as conn:
+            upsert_channel(conn, channel)
             summary = ingest(
                 conn,
                 lister,
                 provider,
                 load_embeddings,
                 settings.chunking_params(),
+                channel_id=channel.id,
                 max_videos=args.max_videos,
                 retry_failed=args.retry_failed,
             )
+    except ChannelNotFound as exc:
+        log.error("%s. Confira YOUTUBE_CHANNEL_ID no .env.", exc)
+        return 2
     except YouTubeApiError as exc:
         log.error("Falha ao listar os vídeos: %s", exc)
         return 2

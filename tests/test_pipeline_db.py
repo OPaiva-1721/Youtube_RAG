@@ -6,7 +6,7 @@ import pytest
 from langchain_core.embeddings import DeterministicFakeEmbedding, Embeddings
 
 from app.ingest.chunking import ChunkingParams, chunk_segments
-from app.ingest.pipeline import IngestSummary, ingest, save_chunks, upsert_videos
+from app.ingest.pipeline import IngestSummary, ingest, mark_failed, save_chunks, upsert_videos
 from app.ingest.transcript import Segment, Transcript, TranscriptUnavailable, YouTubeBlocked
 from app.ingest.youtube import VideoMeta
 
@@ -61,7 +61,14 @@ def run(
     retry_failed: bool = False,
 ) -> IngestSummary:
     return ingest(
-        db, lister, provider, load_embeddings, PARAMS, max_videos=10, retry_failed=retry_failed
+        db,
+        lister,
+        provider,
+        load_embeddings,
+        PARAMS,
+        channel_id="UCtest",
+        max_videos=10,
+        retry_failed=retry_failed,
     )
 
 
@@ -181,7 +188,7 @@ def test_failed_videos_are_skipped_without_the_retry_flag(db: psycopg.Connection
 
 
 def test_saving_chunks_again_replaces_instead_of_duplicating(db: psycopg.Connection) -> None:
-    upsert_videos(db, [meta("a", 1)])
+    upsert_videos(db, [meta("a", 1)], "UCtest")
     chunks = chunk_segments(speech(300).segments, PARAMS)
     vectors = fake_embeddings().embed_documents([chunk.text for chunk in chunks])
     save_chunks(db, "a", chunks, vectors, "auto")
@@ -190,9 +197,11 @@ def test_saving_chunks_again_replaces_instead_of_duplicating(db: psycopg.Connect
 
 
 def test_upsert_updates_metadata_and_keeps_status(db: psycopg.Connection) -> None:
-    upsert_videos(db, [meta("a", 1)])
+    upsert_videos(db, [meta("a", 1)], "UCtest")
     db.execute("UPDATE videos SET status = 'done'")
-    upsert_videos(db, [VideoMeta("a", "Título novo", datetime(2026, 9, 1, tzinfo=UTC), 700)])
+    upsert_videos(
+        db, [VideoMeta("a", "Título novo", datetime(2026, 9, 1, tzinfo=UTC), 700)], "UCtest"
+    )
     row = db.execute("SELECT title, duration_s, status FROM videos").fetchone()
     assert row == ("Título novo", 700, "done")
 
@@ -201,3 +210,31 @@ def test_videos_are_processed_newest_first(db: psycopg.Connection) -> None:
     provider = FakeProvider({"old": speech(60), "new": speech(60)})
     run(db, FakeLister([meta("old", 1), meta("new", 5)]), provider)
     assert provider.calls == ["new", "old"]
+
+
+def test_saving_chunks_removes_the_work_row_in_the_same_transaction(
+    db: psycopg.Connection,
+) -> None:
+    upsert_videos(db, [meta("a", 1)], "UCtest")
+    db.execute("INSERT INTO video_work (video_id, transcript_source) VALUES ('a', 'auto')")
+    chunks = chunk_segments(speech(120).segments, PARAMS)
+    vectors = fake_embeddings().embed_documents([c.text for c in chunks])
+    save_chunks(db, "a", chunks, vectors, "auto")
+    assert scalar(db, "SELECT count(*) FROM video_work") == 0
+    assert statuses(db) == {"a": "done"}
+
+
+@pytest.mark.parametrize(("only_pending", "expected"), [(False, "failed"), (True, "done")])
+def test_mark_failed_only_pending_never_demotes_a_finished_video(
+    db: psycopg.Connection, only_pending: bool, expected: str
+) -> None:
+    upsert_videos(db, [meta("a", 1)], "UCtest")
+    db.execute("UPDATE videos SET status = 'done'")
+    mark_failed(db, "a", "motivo", only_pending=only_pending)
+    assert statuses(db) == {"a": expected}
+
+
+def test_mark_failed_only_pending_fails_a_pending_video(db: psycopg.Connection) -> None:
+    upsert_videos(db, [meta("a", 1)], "UCtest")
+    mark_failed(db, "a", "motivo", only_pending=True)
+    assert db.execute("SELECT status, error FROM videos").fetchone() == ("failed", "motivo")

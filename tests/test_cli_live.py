@@ -58,8 +58,10 @@ def free_port() -> int:
 @pytest.fixture
 def live_api(test_db_url: str, db: psycopg.Connection) -> Iterator[str]:
     db.execute(
-        "INSERT INTO videos (id, title, published_at, duration_s, status, transcript_source)"
-        " VALUES ('cdb1', 'CDB vale a pena?', '2024-03-12T15:00:00Z', 900, 'done', 'auto')"
+        "INSERT INTO videos"
+        " (id, title, published_at, duration_s, status, transcript_source, channel_id)"
+        " VALUES ('cdb1', 'CDB vale a pena?', '2024-03-12T15:00:00Z', 900, 'done', 'auto',"
+        " 'UCtest')"
     )
     db.execute(
         "INSERT INTO chunks (video_id, chunk_index, start_s, end_s, text, embedding)"

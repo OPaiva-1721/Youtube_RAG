@@ -30,20 +30,21 @@ class IngestSummary:
     interrupted: bool = False
 
 
-def upsert_videos(conn: psycopg.Connection, videos: Sequence[VideoMeta]) -> None:
+def upsert_videos(conn: psycopg.Connection, videos: Sequence[VideoMeta], channel_id: str) -> None:
     """Cria ou atualiza os metadados. O status nunca é alterado aqui."""
     with conn.transaction(), conn.cursor() as cur:
         cur.executemany(
             """
-            INSERT INTO videos (id, title, published_at, duration_s)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO videos (id, channel_id, title, published_at, duration_s)
+            VALUES (%s, %s, %s, %s, %s)
             ON CONFLICT (id) DO UPDATE
-               SET title = EXCLUDED.title,
+               SET channel_id = EXCLUDED.channel_id,
+                   title = EXCLUDED.title,
                    published_at = EXCLUDED.published_at,
                    duration_s = EXCLUDED.duration_s,
                    updated_at = now()
             """,
-            [(v.id, v.title, v.published_at, v.duration_s) for v in videos],
+            [(v.id, channel_id, v.title, v.published_at, v.duration_s) for v in videos],
         )
 
 
@@ -74,6 +75,8 @@ def save_chunks(
     with conn.transaction():
         # Defensivo: só apaga algo quando reprocessamos um vídeo que já tinha chunks.
         conn.execute("DELETE FROM chunks WHERE video_id = %s", (video_id,))
+        # A área de apoio da Fase 2 acaba aqui: os chunks finais já estão gravados.
+        conn.execute("DELETE FROM video_work WHERE video_id = %s", (video_id,))
         with conn.cursor() as cur:
             cur.executemany(
                 "INSERT INTO chunks (video_id, chunk_index, start_s, end_s, text, embedding)"
@@ -87,11 +90,15 @@ def save_chunks(
         )
 
 
-def mark_failed(conn: psycopg.Connection, video_id: str, reason: str) -> None:
-    conn.execute(
-        "UPDATE videos SET status = 'failed', error = %s, updated_at = now() WHERE id = %s",
-        (reason, video_id),
-    )
+def mark_failed(
+    conn: psycopg.Connection, video_id: str, reason: str, *, only_pending: bool = False
+) -> None:
+    """Marca o vídeo como `failed`. Com `only_pending`, só rebaixa um vídeo ainda `pending`:
+    na fila (Fase 2), uma falha atrasada de uma mensagem repetida não pode desfazer um `done`."""
+    sql = "UPDATE videos SET status = 'failed', error = %s, updated_at = now() WHERE id = %s"
+    if only_pending:
+        sql += " AND status = 'pending'"
+    conn.execute(sql, (reason, video_id))
 
 
 def ingest(
@@ -101,11 +108,12 @@ def ingest(
     load_embeddings: Callable[[], Embeddings],
     params: ChunkingParams,
     *,
+    channel_id: str,
     max_videos: int,
     retry_failed: bool = False,
 ) -> IngestSummary:
     videos = lister.list_recent(max_videos)
-    upsert_videos(conn, videos)
+    upsert_videos(conn, videos, channel_id)
     listed_ids = [video.id for video in videos]
     todo = select_to_process(conn, listed_ids, retry_failed=retry_failed)
     summary = IngestSummary(skipped=len(listed_ids) - len(todo))

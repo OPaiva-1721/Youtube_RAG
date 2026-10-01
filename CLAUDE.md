@@ -13,6 +13,7 @@ Projeto de portfólio: um sistema de RAG que responde perguntas sobre os vídeos
 - Mudanças pequenas e revisáveis; um commit por passo lógico, mensagens em português.
 - **Núcleo à mão; LangChain + LangGraph na consulta.** Ingestão (listagem, transcrição, chunking com timestamps, SQL, idempotência) e avaliação são escritas à mão: é o diferencial do projeto. Na consulta, use as interfaces do LangChain (`Embeddings`, um `BaseRetriever` próprio sobre o nosso SQL) e orquestre o `/ask` com LangGraph. Não use loaders, text splitters nem vector stores do LangChain: eles perdem os timestamps e impõem o schema deles. Não use LlamaIndex. **A geração usa o SDK oficial `anthropic` diretamente, não `ChatAnthropic`:** o `ChatAnthropic` (langchain-anthropic) injeta um campo `thinking` que o Opus 5.5 recusa (validação V1, ver [docs/validacoes.md](docs/validacoes.md)).
 - **Modo cli:** nunca passe variáveis ANTHROPIC_* ao subprocesso do CLI (tirariam a assinatura), e nenhum teste comum pode iniciar o CLI de verdade (fixture _no_real_claude_cli); os testes reais ficam no marcador cli (uv run pytest -m cli).
+- **Fila (Fase 2):** as mensagens do Celery levam só ids; o que uma etapa produz fica em video_work, para o retry não repetir as anteriores. Os testes do Celery usam o modo eager com task_eager_propagates False; nenhum teste comum sobe Redis ou worker.
 - Antes de adicionar uma dependência nova, justifique.
 
 ## Stack
@@ -29,8 +30,8 @@ Projeto de portfólio: um sistema de RAG que responde perguntas sobre os vídeos
 | Interfaces de RAG | `langchain-core` (`Document`, `BaseRetriever`, `Embeddings`) |
 | Listagem de vídeos | YouTube Data API v3 (`google-api-python-client`) |
 | Transcrição | `youtube-transcript-api` (legendas) → fallback Whisper (`faster-whisper` ou API) |
-| Fila (Fase 2) | Redis + Celery |
-| Infra | Docker Compose (Fase 1: só o Postgres, na porta 5433 do host; a app roda local via `uv`) |
+| Fila (Fase 2) | Redis + Celery (Fase 2A: workers --pool=solo no Windows) |
+| Infra | Docker Compose (Postgres na porta 5433 e Redis na 6380 do host; a app e os workers rodam local via uv) |
 
 ## Estrutura do repositório
 
@@ -53,7 +54,14 @@ RAG/                          # raiz do repositório
 │   │   ├── youtube.py        # listar últimos N vídeos + metadados
 │   │   ├── transcript.py     # TranscriptProvider (legenda → fallback Whisper)
 │   │   ├── chunking.py       # agrupar segmentos em chunks
-│   │   └── pipeline.py       # loop por vídeo + transação
+│   │   ├── pipeline.py       # loop por vídeo + transação
+│   │   ├── channels.py       # URL do canal → ID, resolução pela API
+│   │   ├── jobs.py           # SQL dos jobs e progresso calculado
+│   │   ├── stages.py         # as 4 etapas (listar, transcrever, chunkar, embedar)
+│   │   └── service.py        # serviço de jobs usado pela API
+│   ├── worker/
+│   │   ├── celery_app.py     # app do Celery, filas, configuração
+│   │   └── tasks.py          # uma tarefa por etapa + política de retry
 │   └── rag/
 │       ├── embed.py
 │       ├── retrieve.py       # BaseRetriever sobre o nosso SQL
@@ -67,7 +75,9 @@ RAG/                          # raiz do repositório
 │       └── agent_cli.py      # LangGraph do /ask/agent no modo cli
 ├── scripts/
 │   ├── ingest.py             # Fase 1: pipeline sequencial, sem fila
-│   └── preview_chunks.py     # inspecionar os chunks de um vídeo
+│   ├── preview_chunks.py     # inspecionar os chunks de um vídeo
+│   ├── migrate.py            # migração da Fase 2A
+│   └── run_workers.py        # sobe os 4 workers
 ├── eval/
 │   ├── dataset.jsonl         # perguntas + vídeo/timestamp esperado
 │   └── run_eval.py
@@ -163,10 +173,9 @@ Agrupe os segmentos (2–5 s cada) em chunks, **preservando os timestamps**:
 - [x] Extra: modo LLM_PROVIDER=cli, geração local pela assinatura via CLI claude + MCP ([spec](docs/specs/2026-10-01-claude-cli-design.md))
 
 ### Fase 2 — Backend de verdade
-- Endpoint `POST /channels {url, max_videos}` que cria um job.
-- Redis + Celery: um worker por etapa (listar, transcrever, chunkar, embedar), com retry e backoff.
-- Status em tempo real via SSE (`142/300 vídeos processados`).
-- Fallback real para Whisper.
+- [x] 2A: `POST /channels {url, max_videos}` cria um job; Redis + Celery com um worker por etapa (listar, transcrever, chunkar, embedar), retry e backoff ([spec](docs/specs/2026-10-01-fase-2a-jobs-design.md))
+- [ ] 2B: status em tempo real via SSE (`142/300 vídeos processados`)
+- [ ] 2C: fallback real para Whisper
 
 ### Fase 3 — Qualidade medida
 - `eval/dataset.jsonl` com 50–100 perguntas: `{question, video_id, timestamp_s}`.

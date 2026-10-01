@@ -38,8 +38,8 @@ def video(
     db: psycopg.Connection, video_id: str, title: str, published: str, status: str = "done"
 ) -> None:
     db.execute(
-        "INSERT INTO videos (id, title, published_at, duration_s, status)"
-        " VALUES (%s, %s, %s, 600, %s)",
+        "INSERT INTO videos (id, title, published_at, duration_s, status, channel_id)"
+        " VALUES (%s, %s, %s, 600, %s, 'UCtest')",
         (video_id, title, published, status),
     )
 

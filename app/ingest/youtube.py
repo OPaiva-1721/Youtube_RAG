@@ -35,6 +35,17 @@ class YouTubeApiError(Exception):
     """Erro da YouTube Data API: chave inválida, cota estourada etc."""
 
 
+class TransientYouTubeError(YouTubeApiError):
+    """Erro passageiro da API (5xx, 429): vale tentar de novo mais tarde. É subclasse de
+    YouTubeApiError para quem não distingue os dois (o POST /channels responde 503 em ambos)."""
+
+
+def _is_transient(status: int) -> bool:
+    # 5xx: problema do lado do Google; 429: limite de requisições por segundo.
+    # Os 4xx restantes (403 de cota ou chave, 400, 404) não mudam com retry.
+    return status >= 500 or status == 429
+
+
 def parse_duration(value: str) -> int:
     """Converte a duração ISO 8601 do YouTube (ex.: PT15M33S) em segundos."""
     match = _DURATION.match(value)
@@ -115,11 +126,22 @@ class GoogleYouTubeApi:
         )
         return self._execute(request).get("items", [])
 
+    def channel(
+        self, *, channel_id: str | None = None, handle: str | None = None
+    ) -> dict[str, Any] | None:
+        """O canal pelo ID ou pelo handle (`forHandle`). Devolve None se não existir."""
+        params: dict[str, Any] = {"part": "snippet"}
+        if channel_id is not None:
+            params["id"] = channel_id
+        else:
+            params["forHandle"] = f"@{handle}"
+        items = self._execute(self._client.channels().list(**params)).get("items", [])
+        return items[0] if items else None
+
     @staticmethod
     def _execute(request: Any) -> dict[str, Any]:
         try:
             return request.execute()
         except HttpError as exc:
-            raise YouTubeApiError(
-                f"a YouTube Data API respondeu {exc.status_code}: {exc.reason}"
-            ) from exc
+            error = TransientYouTubeError if _is_transient(exc.status_code) else YouTubeApiError
+            raise error(f"a YouTube Data API respondeu {exc.status_code}: {exc.reason}") from exc
