@@ -1,6 +1,6 @@
 # Geração pelo CLI `claude` (assinatura Pro/Max), só para uso local
 
-Data: 2026-10-01. Status: aprovado com o autor (arquitetura, fluxo/erros e testes revisados em seções).
+Data: 2026-10-01. Status: implementado (decisões das revisões de código registradas abaixo).
 
 ## Motivação
 
@@ -44,14 +44,15 @@ Comando base:
 ```
 claude -p --output-format json --system-prompt-file <cwd>/system.txt --setting-sources ""
        --no-session-persistence --tools "" --json-schema <schema> [--model <CLAUDE_MODEL>]
+       [--mcp-config <cwd>/mcp.json --strict-mcp-config --allowedTools "mcp__rag__*"]
 ```
 
 - `--tools ""` sempre: nenhuma ferramenta embutida (Bash, Read...).
-- **Com MCP** (agente): mais `--mcp-config <json>`, `--strict-mcp-config` e `--allowedTools "mcp__rag__*"`.
+- **Com MCP** (agente): mais `--mcp-config <cwd>/mcp.json`, `--strict-mcp-config` e `--allowedTools "mcp__rag__*"`. A config vai como arquivo (`mcp.json` no `cwd` temporário), o que também mantém o token da pergunta fora da linha de comando do processo. Já o `--json-schema` vai inline, com os metacaracteres do `cmd.exe` (`&|<>^%!`) escapados como `\uXXXX` (continua JSON válido).
 - **Prompt por stdin e system prompt por arquivo:** no Windows o `claude` é um `.cmd`, e um texto multilinha (ou com `%`) como argumento quebra o parsing do `cmd.exe`. O system prompt vai em `system.txt` dentro do `cwd` temporário (`--system-prompt-file`, que não aparece no `--help` mas funciona; ver V5).
 - **`cwd` = diretório temporário vazio:** no diretório do projeto, o CLI leria o `CLAUDE.md` e as configs locais, contaminando a saída.
 - **Ambiente filtrado:** remove toda variável que começa com `ANTHROPIC_` ou `CLAUDE_CODE_USE_`, e `CLAUDE_CODE_SKIP_*_AUTH`. Preserva `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_CONFIG_DIR` e `CLAUDE_CONFIG_DIR`. Motivo: a `ANTHROPIC_API_KEY` do `.env` faria o CLI trocar a assinatura por cobrança por token.
-- **Timeout:** `CLAUDE_TIMEOUT`. No Windows, `proc.kill()` só mata o wrapper `.cmd` e o Node continua vivo; por isso `taskkill /T /F /PID <pid>`. Em outros sistemas, `proc.kill()`.
+- **Timeout:** `CLAUDE_TIMEOUT`. No Windows, `proc.kill()` só mata o wrapper `.cmd` e o Node continua vivo; por isso `taskkill /T /F /PID <pid>`. Depois do kill, o processo é recolhido com limite de 5 s; se o `taskkill` falhar, cai para `proc.kill()`. Em outros sistemas, `proc.kill()`.
 - **Envelope:** `--output-format json` devolve `{"result": ..., "is_error": ..., ...}`. Erro se `is_error`, returncode ≠ 0 ou stdout não for JSON. Com `--json-schema`, o objeto validado vem em `structured_output` (V5).
 - **Erros** viram `GenerationUnavailable` (a exceção que os endpoints já tratam). O log inclui o stderr, cortado em 500 caracteres.
 
@@ -65,6 +66,7 @@ claude -p --output-format json --system-prompt-file <cwd>/system.txt --setting-s
 - Cada chamada emite `tool_call` e `tool_result` (com `new_sources`) na fila da sessão.
 - **Limite de rodadas:** depois de `AGENT_MAX_TURNS` chamadas, a ferramenta devolve um aviso para responder agora com o que já tem (ou `covered = false`), sem executar.
 - Token desconhecido: a ferramenta devolve erro de uso (`isError`), não uma exceção.
+- Exceção de infraestrutura dentro de uma ferramenta (ex.: banco fora): é logada, registrada em `session.failure`, e o modelo recebe um texto de erro genérico (nunca o texto cru do banco).
 
 ### Grafo do agente no modo `cli`
 
@@ -74,6 +76,7 @@ START → run_cli ──covered e citação válida──→ format_answer → E
 ```
 
 - `run_cli` cria a sessão, inicia o `ClaudeCli` numa thread e, enquanto o processo vive, esvazia a fila da sessão para o `get_stream_writer` (a cada 0,2 s). No fim, esvazia o resto.
+- Se `session.failure` estiver definido, `run_cli` levanta `GenerationUnavailable` (erro, não recusa), mesmo que o modelo tenha respondido.
 - A resposta final vem do `--json-schema` (`{covered, answer}`); não há `submit_answer` no MCP.
 - "Nada de inventar" continua no código: `covered = false` ou resposta sem citação válida contra o registro levam à recusa fixa.
 - O SSE do `/ask/agent` é idêntico ao do modo `api` (`tool_call`, `tool_result`, `answer`, `error`).
@@ -90,12 +93,16 @@ START → run_cli ──covered e citação válida──→ format_answer → E
 | Token desconhecido no `/mcp` | erro de uso na ferramenta; o modelo vê, não quebra |
 | Limite de rodadas | aviso na ferramenta; o modelo responde ou recusa |
 | `covered` sem citação válida | recusa fixa |
+| Falha de infraestrutura numa ferramenta (ex.: banco fora) | erro genérico para o modelo; `GenerationUnavailable` → evento `error` no SSE, mesmo que o modelo responda |
+| Cliente desconecta no meio do `/ask/agent` | o stream termina sem travar o event loop (`/ask/agent` é assíncrono); o CLI em andamento vai até o fim ou até `CLAUDE_TIMEOUT` |
 
 ## Segurança e limitações
 
 - Uvicorn em `127.0.0.1` (padrão). Token de 32 bytes, válido só durante a pergunta.
 - O modo `cli` exige **um único processo** do uvicorn: as sessões vivem em memória.
 - Só local. Não usar em deploy público.
+- **Execução órfã:** se o cliente desconecta, o CLI já iniciado não é interrompido: roda até terminar ou até `CLAUDE_TIMEOUT`, consumindo a assinatura, e a sessão é removida no fim.
+- `MCP_BASE_URL` precisa ser `127.0.0.1` ou `localhost`, com porta explícita: a proteção contra DNS rebinding do SDK `mcp` responde 421 para outro host.
 
 ## Validação V5 (feita em 01/10/2026, antes do código)
 
@@ -120,4 +127,4 @@ Resultados: (1) sim; (2) `structured_output` (o `result` traz o mesmo JSON como 
 
 ## Fora do escopo
 
-Deploy com o modo `cli`, vários processos do uvicorn, streaming de tokens da resposta, troca de provider em tempo de execução.
+Deploy com o modo `cli`, vários processos do uvicorn, streaming de tokens da resposta, troca de provider em tempo de execução, cancelar o CLI quando o cliente desconecta.

@@ -133,6 +133,22 @@ A documentação interativa fica em http://localhost:8000/docs. A resposta do `/
 
 Sem a `ANTHROPIC_API_KEY`, o `/ask` e o `/ask/agent` respondem 503 e o `/search` continua funcionando.
 
+### Alternativa: gerar com a assinatura Claude (sem API key, só local)
+
+Com o [Claude Code](https://claude.com/claude-code) instalado e logado na sua conta Pro/Max, o `/ask` e o `/ask/agent` podem gerar as respostas pelo CLI `claude`, consumindo o limite da assinatura em vez de crédito da API:
+
+```bash
+npm i -g @anthropic-ai/claude-code   # uma vez
+claude                               # faça login uma vez e saia
+```
+
+No `.env`, defina `LLM_PROVIDER=cli` (a `ANTHROPIC_API_KEY` não é usada nesse modo) e suba a API normalmente. Os detalhes estão na [spec](docs/specs/2026-10-01-claude-cli-design.md).
+
+- O `/ask/agent` usa as ferramentas pelo servidor MCP em `/mcp/`, montado na própria API. Se você mudar a porta do uvicorn, ajuste `MCP_BASE_URL` (sempre `127.0.0.1` ou `localhost`, com a porta).
+- Rode o uvicorn com um único processo (o padrão): as sessões do agente vivem em memória.
+- Se o cliente desconectar no meio do `/ask/agent`, o CLI que já está rodando vai até o fim (ou até `CLAUDE_TIMEOUT`) e ainda consome a assinatura.
+- **É só para uso local.** Não use esse modo numa demo pública: os outros usuários estariam consumindo a sua assinatura pessoal.
+
 ### Redes com inspeção de TLS
 
 Em redes corporativas que inspecionam TLS, defina `UV_SYSTEM_CERTS=true` antes de usar o uv. O código já usa os certificados do sistema operacional (`truststore`). Se o download do modelo falhar por certificado, rode com `HF_HUB_DISABLE_XET=1`.
@@ -143,6 +159,7 @@ Em redes corporativas que inspecionam TLS, defina `UV_SYSTEM_CERTS=true` antes d
 uv run pytest            # unitários (sem rede e sem banco)
 uv run pytest -m db      # integração com o Postgres (docker compose up -d --wait)
 uv run pytest -m slow    # carrega o bge-m3 de verdade
+uv run pytest -m cli     # ponta a ponta com o CLI claude de verdade (consome a assinatura)
 uv run ruff check . && uv run ruff format --check .
 ```
 

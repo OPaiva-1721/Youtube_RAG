@@ -12,6 +12,7 @@ Projeto de portfólio: um sistema de RAG que responde perguntas sobre os vídeos
 - Trabalhe **por fase**, na ordem do roadmap. Não adiante fases sem pedido.
 - Mudanças pequenas e revisáveis; um commit por passo lógico, mensagens em português.
 - **Núcleo à mão; LangChain + LangGraph na consulta.** Ingestão (listagem, transcrição, chunking com timestamps, SQL, idempotência) e avaliação são escritas à mão: é o diferencial do projeto. Na consulta, use as interfaces do LangChain (`Embeddings`, um `BaseRetriever` próprio sobre o nosso SQL) e orquestre o `/ask` com LangGraph. Não use loaders, text splitters nem vector stores do LangChain: eles perdem os timestamps e impõem o schema deles. Não use LlamaIndex. **A geração usa o SDK oficial `anthropic` diretamente, não `ChatAnthropic`:** o `ChatAnthropic` (langchain-anthropic) injeta um campo `thinking` que o Opus 5.5 recusa (validação V1, ver [docs/validacoes.md](docs/validacoes.md)).
+- **Modo cli:** nunca passe variáveis ANTHROPIC_* ao subprocesso do CLI (tirariam a assinatura), e nenhum teste comum pode iniciar o CLI de verdade (fixture _no_real_claude_cli); os testes reais ficam no marcador cli (uv run pytest -m cli).
 - Antes de adicionar uma dependência nova, justifique.
 
 ## Stack
@@ -23,7 +24,7 @@ Projeto de portfólio: um sistema de RAG que responde perguntas sobre os vídeos
 | Banco | Postgres 16 + pgvector (imagem `pgvector/pgvector:pg16`) |
 | Busca lexical | Full-text do Postgres (`tsvector`, config `portuguese`) |
 | Embeddings | `BAAI/bge-m3` local via `sentence-transformers` (1024 dim, multilíngue), exposto como `HuggingFaceEmbeddings` (`langchain-huggingface`) |
-| Geração | Claude via o SDK oficial `anthropic` (`client.beta.messages.create`); modelo configurável, padrão `claude-opus-5-5` |
+| Geração | Claude via o SDK oficial `anthropic` (`client.beta.messages.create`); modelo configurável, padrão `claude-opus-5-5`; com `LLM_PROVIDER=cli`, pelo CLI `claude -p` (assinatura Pro/Max, só local) |
 | Orquestração da consulta | LangGraph |
 | Interfaces de RAG | `langchain-core` (`Document`, `BaseRetriever`, `Embeddings`) |
 | Listagem de vídeos | YouTube Data API v3 (`google-api-python-client`) |
@@ -60,7 +61,10 @@ RAG/                          # raiz do repositório
 │       ├── citations.py      # [n] → [Título, mm:ss](link)
 │       ├── graph.py          # LangGraph do /ask
 │       ├── agent_tools.py    # ferramentas do agente + registro global de fontes
-│       └── agent.py          # LangGraph do /ask/agent (loop de tool_use, SSE)
+│       ├── agent.py          # LangGraph do /ask/agent (loop de tool_use, SSE)
+│       ├── claude_cli.py     # único ponto que inicia o CLI claude (modo cli)
+│       ├── mcp_server.py     # ferramentas do agente via MCP para o CLI (modo cli)
+│       └── agent_cli.py      # LangGraph do /ask/agent no modo cli
 ├── scripts/
 │   ├── ingest.py             # Fase 1: pipeline sequencial, sem fila
 │   └── preview_chunks.py     # inspecionar os chunks de um vídeo
@@ -156,6 +160,7 @@ Agrupe os segmentos (2–5 s cada) em chunks, **preservando os timestamps**:
 - [x] `generate.py` + `graph.py` (LangGraph) + endpoint `POST /ask {question}` → resposta + fontes com link
 - [x] README com instruções para rodar
 - [x] Extra: `POST /ask/agent`, agente com ferramentas e SSE ([spec](docs/specs/2026-09-30-ask-agent-design.md))
+- [x] Extra: modo LLM_PROVIDER=cli, geração local pela assinatura via CLI claude + MCP ([spec](docs/specs/2026-10-01-claude-cli-design.md))
 
 ### Fase 2 — Backend de verdade
 - Endpoint `POST /channels {url, max_videos}` que cria um job.

@@ -146,6 +146,8 @@ git commit -m "Adiciona a configuração do provider de geração (api ou cli)"
 
 ### Task 3: Runner do CLI `claude`
 
+> Ajustado na revisão: --mcp-config por arquivo (mcp.json) e --json-schema com escape dos metacaracteres do cmd.exe; timeout com reap limitado.
+
 **Files:**
 - Create: `app/rag/claude_cli.py`
 - Create: `tests/test_claude_cli.py`
@@ -1040,6 +1042,8 @@ git commit -m "Adiciona o servidor MCP com as ferramentas do agente para o CLI c
 
 ### Task 6: Grafo do `/ask/agent` via CLI
 
+> Adicionado na revisão: se session.failure estiver definido (falha de infraestrutura numa ferramenta), run_cli levanta GenerationUnavailable; ver o teste test_tool_infrastructure_failure_raises_unavailable_not_a_refusal.
+
 **Files:**
 - Create: `app/rag/agent_cli.py`
 - Create: `tests/test_agent_cli.py`
@@ -1554,7 +1558,7 @@ def build_deps(settings: Settings) -> tuple[AppDeps, Callable[[], None]]:
     return deps, pool.close
 ```
 
-6. `agent_events` passa a receber o estado inicial pronto. Assinatura `agent_events(graph: CompiledStateGraph, state: dict[str, Any]) -> Iterator[str]`, e a linha do stream vira `graph.stream(state, stream_mode=["custom", "values"])`. No endpoint:
+6. `agent_events` passa a receber o estado inicial pronto. Assinatura `async def agent_events(graph: CompiledStateGraph, state: dict[str, Any]) -> AsyncIterator[str]`, e o loop vira `async for ... in graph.astream(state, stream_mode=["custom", "values"])`. Motivo: a desconexão do cliente não pode bloquear o event loop, que também atende o `/mcp/`. No endpoint:
 
 ```python
         return StreamingResponse(
