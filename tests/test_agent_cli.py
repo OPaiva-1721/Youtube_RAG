@@ -1,3 +1,5 @@
+import threading
+import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -9,7 +11,7 @@ from app.rag.agent_tools import DateRange, VideoInfo
 from app.rag.citations import DISCLAIMER
 from app.rag.claude_cli import ClaudeCliError, McpServer
 from app.rag.generate import RESULT_SCHEMA, GenerationUnavailable
-from app.rag.graph import DECLINE_TEXT
+from app.rag.graph import DECLINE_TEXT, AskResponse
 from app.rag.mcp_server import TOKEN_HEADER, AgentSessions
 
 URL = "http://127.0.0.1:8000/mcp/"
@@ -81,7 +83,9 @@ class ScriptedCli:
         return self.output
 
 
-def run(output: dict[str, Any] | None = None, error: Exception | None = None) -> tuple:
+def run(
+    output: dict[str, Any] | None = None, error: Exception | None = None
+) -> tuple[list[dict[str, Any]], AskResponse, ScriptedCli, AgentSessions]:
     sessions = AgentSessions(FakeStore(), max_calls=6)
     cli = ScriptedCli(sessions, output, error)
     graph = build_agent_cli_graph(cli, sessions, URL)
@@ -145,5 +149,59 @@ def test_tool_infrastructure_failure_raises_unavailable_not_a_refusal() -> None:
     sessions = AgentSessions(BrokenStore(), max_calls=6)
     cli = ScriptedCli(sessions, output={"covered": False, "answer": ""})
     graph = build_agent_cli_graph(cli, sessions, URL)
+    events = []
     with pytest.raises(GenerationUnavailable):
-        graph.invoke(initial_cli_state("O que é CDB?"))
+        for mode, chunk in graph.stream(
+            initial_cli_state("O que é CDB?"), stream_mode=["custom", "values"]
+        ):
+            if mode == "custom":
+                events.append(chunk)
+    assert [e["event"] for e in events] == ["tool_call", "tool_result"]
+    assert events[1]["data"]["error"] is True
+    assert sessions.get(cli.seen["mcp"].headers[TOKEN_HEADER]) is None
+
+
+class BlockingCli:
+    """Chama uma ferramenta e fica bloqueado até o teste liberar, como o CLI real esperando o
+    modelo."""
+
+    def __init__(self, sessions: AgentSessions) -> None:
+        self.sessions = sessions
+        self.release = threading.Event()
+        self.finished = False
+
+    def run(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str,
+        json_schema: dict[str, Any],
+        mcp: McpServer | None = None,
+    ) -> dict[str, Any]:
+        session = self.sessions.get(mcp.headers[TOKEN_HEADER])
+        # A pausa garante que o evento só chega à fila depois do primeiro dreno do grafo: sem o
+        # loop de polling, o progresso não sairia enquanto o CLI está bloqueado.
+        time.sleep(0.3)
+        session.call("search_transcripts", {"query": "CDB"})
+        self.release.wait(timeout=5)
+        self.finished = True
+        return {"covered": True, "answer": "O CDB é renda fixa [1]."}
+
+
+def test_progress_is_streamed_while_the_cli_is_still_running() -> None:
+    sessions = AgentSessions(FakeStore(), max_calls=6)
+    cli = BlockingCli(sessions)
+    graph = build_agent_cli_graph(cli, sessions, URL)
+    first_event_before_finish = None
+    final = None
+    for mode, chunk in graph.stream(
+        initial_cli_state("O que é CDB?"), stream_mode=["custom", "values"]
+    ):
+        if mode == "custom":
+            if first_event_before_finish is None:
+                first_event_before_finish = not cli.finished
+                cli.release.set()
+        else:
+            final = chunk
+    assert first_event_before_finish is True
+    assert final["response"].answer == f"O CDB é renda fixa [Vídeo A, 01:00]({LINK})."

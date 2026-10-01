@@ -102,6 +102,9 @@ def build_agent_cli_graph(
             while not future.done():
                 _forward(session.events, write, POLL_S)
             _forward(session.events, write, 0)
+            # Após um timeout (CLI morto), um handler MCP que já estava dentro de session.call
+            # ainda pode pôr eventos ou definir `failure` depois deste ponto. Isso é ignorado de
+            # propósito: o erro do CLI já prevalece.
             try:
                 output = future.result()
             except ClaudeCliError as exc:
