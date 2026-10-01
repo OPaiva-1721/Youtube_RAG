@@ -5,6 +5,8 @@
   texto multilinha (ou com `%`) como argumento quebra o parsing do cmd.exe;
 - cwd = diretório temporário vazio: no diretório do projeto, o CLI leria o CLAUDE.md e as configs;
 - ambiente filtrado: sem ANTHROPIC_*, o CLI não troca a assinatura por cobrança por token;
+  sem as variáveis de uma sessão pai do Claude Code, ele não se anexa a ela nem muda de
+  comportamento;
 - no timeout, a árvore inteira morre: no Windows, matar o .cmd deixaria o Node vivo;
 - os argumentos JSON são seguros no cmd.exe: o schema escapa &|<>^%! como \\uXXXX e a config
   do MCP vai por arquivo (também tira o token da linha de comando do processo).
@@ -24,6 +26,10 @@ from typing import Any, Protocol
 _popen = subprocess.Popen
 _run = subprocess.run
 
+# Variáveis que o filho não herda: provedores/API key (tiram o CLI da assinatura) e as de uma
+# sessão pai do Claude Code (o filho se anexaria a ela). Ver `filtered_env`.
+_DROP_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_", "CLAUDE_AGENT_SDK_", "MCP_")
+_DROP_NAMES = frozenset({"CLAUDECODE", "CLAUDE_PID", "CLAUDE_EFFORT"})
 _KEEP = frozenset({"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_CONFIG_DIR", "CLAUDE_CONFIG_DIR"})
 _REAP_TIMEOUT_S = 5  # espera máxima para recolher o processo morto depois do timeout
 _EXCERPT = 500  # caracteres do stderr/result que entram na mensagem de erro
@@ -63,17 +69,18 @@ class CliRunner(Protocol):
 
 
 def filtered_env(environ: Mapping[str, str]) -> dict[str, str]:
-    """Copia o ambiente sem as variáveis que tirariam o CLI da assinatura Pro/Max
-    (API key, Bedrock/Vertex, pulos de autenticação)."""
-    env: dict[str, str] = {}
-    for name, value in environ.items():
-        switches_auth = name.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_")) or (
-            name.startswith("CLAUDE_CODE_SKIP_") and name.endswith("_AUTH")
-        )
-        if switches_auth and name not in _KEEP:
-            continue
-        env[name] = value
-    return env
+    """Copia o ambiente sem duas famílias de variáveis:
+    1. as que tirariam o CLI da assinatura Pro/Max (API key, Bedrock/Vertex, pulos de
+       autenticação, outros provedores);
+    2. as de uma sessão pai do Claude Code (quando a API sobe de dentro dele): o filho tentaria
+       se anexar a ela ou mudaria de comportamento (ex.: MCP conectando em segundo plano, e o
+       primeiro turno ficaria sem as ferramentas).
+    O token OAuth e os diretórios de config ficam (`_KEEP`)."""
+    return {
+        name: value
+        for name, value in environ.items()
+        if name in _KEEP or not (name in _DROP_NAMES or name.startswith(_DROP_PREFIXES))
+    }
 
 
 def parse_envelope(returncode: int, stdout: str, stderr: str) -> dict[str, Any]:

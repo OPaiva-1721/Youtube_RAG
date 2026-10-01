@@ -114,6 +114,14 @@ def build_agent_cli_graph(
             # Uma ferramenta falhou por infraestrutura (ex.: banco fora): o modelo só viu um erro
             # genérico, então a resposta dele não é confiável. É erro, não recusa.
             raise GenerationUnavailable("falha ao executar uma ferramenta") from session.failure
+        if session.calls == 0:
+            # O prompt exige começar por search_transcripts: nenhuma chamada quase sempre é o CLI
+            # sem acesso ao /mcp/ (MCP_BASE_URL ou porta errados). É erro, não recusa.
+            log.error(
+                "O CLI respondeu sem chamar nenhuma ferramenta; confira MCP_BASE_URL (%s)",
+                mcp_url,
+            )
+            raise GenerationUnavailable("o agente não acessou as ferramentas")
         try:
             result = GenerationResult.model_validate(output)
         except ValueError as exc:

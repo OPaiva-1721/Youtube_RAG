@@ -146,6 +146,27 @@ def test_env_drops_the_variables_that_switch_away_from_the_subscription() -> Non
     }
 
 
+def test_env_drops_the_variables_of_a_parent_claude_code_session() -> None:
+    env = filtered_env(
+        {
+            "PATH": "/bin",
+            "USERPROFILE": "C:/Users/x",
+            "CLAUDECODE": "1",
+            "CLAUDE_CODE_ENTRYPOINT": "cli",
+            "CLAUDE_CODE_SESSION_ID": "abc",
+            "CLAUDE_CODE_CHILD_SESSION": "1",
+            "CLAUDE_CODE_MESSAGING_SOCKET": "sock",
+            "CLAUDE_CODE_MESSAGING_TOKEN": "tok",
+            "CLAUDE_PID": "123",
+            "CLAUDE_EFFORT": "high",
+            "MCP_CONNECTION_NONBLOCKING": "1",
+            "CLAUDE_AGENT_SDK_VERSION": "1.0",
+            "CLAUDE_CODE_OAUTH_TOKEN": "oauth",
+        }
+    )
+    assert env == {"PATH": "/bin", "USERPROFILE": "C:/Users/x", "CLAUDE_CODE_OAUTH_TOKEN": "oauth"}
+
+
 def test_run_passes_the_filtered_environment(spawn: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-do-env")
     seen = spawn(FakeProcess(stdout=envelope()))

@@ -161,6 +161,28 @@ def test_tool_infrastructure_failure_raises_unavailable_not_a_refusal() -> None:
     assert sessions.get(cli.seen["mcp"].headers[TOKEN_HEADER]) is None
 
 
+class NoToolCli:
+    """Responde sem chamar nenhuma ferramenta, como o CLI que não alcançou o /mcp/."""
+
+    def run(
+        self,
+        prompt: str,
+        *,
+        system_prompt: str,
+        json_schema: dict[str, Any],
+        mcp: McpServer | None = None,
+    ) -> dict[str, Any]:
+        return {"covered": False, "answer": ""}
+
+
+def test_cli_answering_without_calling_any_tool_raises_unavailable() -> None:
+    # Zero chamadas nunca é legítimo (o prompt exige search_transcripts): é o /mcp/ inacessível.
+    sessions = AgentSessions(FakeStore(), max_calls=6)
+    graph = build_agent_cli_graph(NoToolCli(), sessions, URL)
+    with pytest.raises(GenerationUnavailable):
+        graph.invoke(initial_cli_state("O que é CDB?"))
+
+
 class BlockingCli:
     """Chama uma ferramenta e fica bloqueado até o teste liberar, como o CLI real esperando o
     modelo."""
